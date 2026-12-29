@@ -19,6 +19,9 @@ def _make_config(
     chords: tuple[str, ...] = ('Cmaj', 'Cmin', 'F', 'Gmaj'),
     chord_style: str = 'both',
     blocked_probability: float = 0.5,
+    clef: str = 'treble',
+    inversions: bool = False,
+    octave_shift: int = 0,
 ) -> models.GenerationConfig:
     """Build a GenerationConfig with convenient test defaults."""
     return models.GenerationConfig(
@@ -35,19 +38,32 @@ def _make_config(
         chords=chords,
         chord_style=chord_style,
         blocked_probability=blocked_probability,
+        clef=clef,
+        inversions=inversions,
+        octave_shift=octave_shift,
     )
 
 
-def _score_signature(score: music21.stream.Score) -> list[list[tuple[str, tuple[str, ...], float]]]:
-    """Extract a comparable structural representation of every measure in a score."""
-    signature: list[list[tuple[str, tuple[str, ...], float]]] = []
-    for measure in score.parts[0].getElementsByClass(music21.stream.Measure):
-        events: list[tuple[str, tuple[str, ...], float]] = []
-        for element in measure.notesAndRests:
-            pitches = tuple(pitch.nameWithOctave for pitch in element.pitches)
-            events.append((type(element).__name__, pitches, float(element.quarterLength)))
-        signature.append(events)
-    return signature
+def _note_slots(durations: list[int]) -> list[models.MeasureSlot]:
+    """Wrap integer slot durations as non-rest MeasureSlot entries."""
+    return [models.MeasureSlot(duration_units=duration, is_rest=False) for duration in durations]
+
+
+def _score_signature(
+    score: music21.stream.Score,
+) -> list[list[list[tuple[str, tuple[str, ...], float]]]]:
+    """Extract a comparable structural representation of every part and measure in a score."""
+    score_parts: list[list[list[tuple[str, tuple[str, ...], float]]]] = []
+    for part in score.parts:
+        measures_sig: list[list[tuple[str, tuple[str, ...], float]]] = []
+        for measure in part.getElementsByClass(music21.stream.Measure):
+            events: list[tuple[str, tuple[str, ...], float]] = []
+            for element in measure.notesAndRests:
+                pitches = tuple(pitch.nameWithOctave for pitch in element.pitches)
+                events.append((type(element).__name__, pitches, float(element.quarterLength)))
+            measures_sig.append(events)
+        score_parts.append(measures_sig)
+    return score_parts
 
 
 def test_all_default_chord_definitions_resolve_to_ascending_pitches() -> None:
@@ -136,7 +152,7 @@ def test_broken_mode_emits_ascending_sequential_notes_with_slot_durations() -> N
 
     generator.populate_measure(
         measure=measure,
-        slot_durations=slots,
+        slots=_note_slots(slots),
         chord_pitches=chord_pitches,
         chord_names=('Cmaj',),
         chord_style='broken',
@@ -162,7 +178,7 @@ def test_broken_mode_falls_back_to_blocked_chord_at_measure_boundary() -> None:
 
     generator.populate_measure(
         measure=measure,
-        slot_durations=slots,
+        slots=_note_slots(slots),
         chord_pitches=chord_pitches,
         chord_names=('Cmaj',),
         chord_style='broken',
@@ -190,7 +206,7 @@ def test_broken_mode_adapts_slot_count_for_four_note_chords() -> None:
     measure = music21.stream.Measure(number=1)
     generator.populate_measure(
         measure=measure,
-        slot_durations=[1, 1, 1, 1, 2, 1, 1],
+        slots=_note_slots([1, 1, 1, 1, 2, 1, 1]),
         chord_pitches={'Cmaj7': pitches},
         chord_names=('Cmaj7',),
         chord_style='broken',
@@ -331,21 +347,321 @@ def test_generate_score_does_not_depend_on_global_random_state() -> None:
     measure = music21.stream.Measure(number=1)
     generator.populate_measure(
         measure=measure,
-        slot_durations=slots,
+        slots=slots,
         chord_pitches=chord_pitches,
         chord_names=('Cmaj',),
         chord_style='both',
         blocked_probability=0.5,
         rng=random.Random(777),
+        inversions=True,
     )
     assert random.random() == expected_next
 
 
-def test_generate_measure_slots_rejects_unfillable_configuration() -> None:
-    """Raise ConfigurationError when no slot combination can reach the measure duration."""
-    with pytest.raises(config.ConfigurationError, match='cannot exactly fill'):
+def test_generate_measure_slots_rejects_when_no_note_fits() -> None:
+    """Raise ConfigurationError when no active note duration fits inside the measure."""
+    with pytest.raises(config.ConfigurationError, match='No selected note type'):
         generator.generate_measure_slots(
             time_signature=models.TimeSignatureSpec(3, 4),
             note_probabilities={'whole': 1.0},
             rng=random.Random(0),
         )
+
+
+def test_bass_clef_generates_single_bass_staff_in_octave_three() -> None:
+    """Generate a single bass-clef part rooted in octave 3."""
+    score = generator.generate_score(
+        _make_config(measures=4, chords=('Cmaj',), chord_style='blocked', clef='bass')
+    )
+    assert len(score.parts) == 1
+    assert list(score.getElementsByClass(music21.layout.StaffGroup)) == []
+
+    measures = list(score.parts[0].getElementsByClass(music21.stream.Measure))
+    assert len(measures) == 4
+    first_clefs = list(measures[0].getElementsByClass(music21.clef.Clef))
+    assert len(first_clefs) == 1
+    assert isinstance(first_clefs[0], music21.clef.BassClef)
+
+    for measure in measures:
+        for chord in measure.getElementsByClass(music21.chord.Chord):
+            assert tuple(pitch.nameWithOctave for pitch in chord.pitches) == ('C3', 'E3', 'G3')
+
+
+def test_both_clefs_generate_grand_staff_with_independent_parts() -> None:
+    """Generate a braced grand staff with independent treble and bass rhythms and chords."""
+    score = generator.generate_score(
+        _make_config(
+            seed=2024,
+            measures=8,
+            time_signature=models.TimeSignatureSpec(4, 4),
+            clef='both',
+        )
+    )
+    assert len(score.parts) == 2
+    staff_groups = list(score.getElementsByClass(music21.layout.StaffGroup))
+    assert len(staff_groups) == 1
+    assert staff_groups[0].symbol == 'brace'
+    assert staff_groups[0].barTogether is True
+
+    treble_part, bass_part = score.parts[0], score.parts[1]
+    treble_measures = list(treble_part.getElementsByClass(music21.stream.Measure))
+    bass_measures = list(bass_part.getElementsByClass(music21.stream.Measure))
+    assert len(treble_measures) == 8
+    assert len(bass_measures) == 8
+
+    assert isinstance(
+        treble_measures[0].getElementsByClass(music21.clef.Clef)[0],
+        music21.clef.TrebleClef,
+    )
+    assert isinstance(
+        bass_measures[0].getElementsByClass(music21.clef.Clef)[0],
+        music21.clef.BassClef,
+    )
+    assert (
+        treble_measures[0].getElementsByClass(music21.meter.TimeSignature)[0].ratioString == '4/4'
+    )
+    assert bass_measures[0].getElementsByClass(music21.meter.TimeSignature)[0].ratioString == '4/4'
+
+    assert list(score.recurse().getElementsByClass(music21.harmony.ChordSymbol)) == []
+    assert list(score.recurse().getElementsByClass(music21.expressions.TextExpression)) == []
+
+    for part in (treble_part, bass_part):
+        for measure in part.getElementsByClass(music21.stream.Measure):
+            total_duration = sum(float(element.quarterLength) for element in measure.notesAndRests)
+            assert total_duration == pytest.approx(4.0)
+
+    signature = _score_signature(score)
+    treble_rhythm = [[event[2] for event in measure] for measure in signature[0]]
+    bass_rhythm = [[event[2] for event in measure] for measure in signature[1]]
+    assert treble_rhythm != bass_rhythm
+
+
+def test_invert_pitches_produces_expected_inversions_without_mutation() -> None:
+    """Invert triads and 7th chords cleanly while preserving spelling and input pitches."""
+    cmin = generator.resolve_chord_pitches('Cmin')
+    original = tuple(pitch.nameWithOctave for pitch in cmin)
+
+    assert [pitch.nameWithOctave for pitch in generator.invert_pitches(cmin, 0)] == [
+        'C4',
+        'E-4',
+        'G4',
+    ]
+    assert [pitch.nameWithOctave for pitch in generator.invert_pitches(cmin, 1)] == [
+        'E-4',
+        'G4',
+        'C5',
+    ]
+    assert [pitch.nameWithOctave for pitch in generator.invert_pitches(cmin, 2)] == [
+        'G4',
+        'C5',
+        'E-5',
+    ]
+    assert tuple(pitch.nameWithOctave for pitch in cmin) == original
+
+    cmaj7 = generator.resolve_chord_pitches('Cmaj7', chord_definitions={'Cmaj7': 'Cmaj7'})
+    assert len(cmaj7) == 4
+    inverted_third = generator.invert_pitches(cmaj7, 3)
+    assert [pitch.nameWithOctave for pitch in inverted_third] == ['B4', 'C5', 'E5', 'G5']
+
+
+@pytest.mark.parametrize('inversion', [-1, 3, True])
+def test_invert_pitches_rejects_invalid_inversion_index(inversion: object) -> None:
+    """Reject out-of-range or boolean inversion indices."""
+    cmaj = generator.resolve_chord_pitches('Cmaj')
+    with pytest.raises(ValueError, match='Inversion index'):
+        generator.invert_pitches(cmaj, inversion)  # type: ignore[arg-type]
+
+
+def test_inversions_flag_controls_random_chord_inversions() -> None:
+    """Emit root position only when disabled and multiple inversions when enabled."""
+    root_only = generator.generate_score(
+        _make_config(
+            seed=5,
+            measures=12,
+            chords=('Cmaj',),
+            chord_style='blocked',
+            inversions=False,
+        )
+    )
+    root_voicings = {
+        tuple(pitch.nameWithOctave for pitch in chord.pitches)
+        for measure in root_only.parts[0].getElementsByClass(music21.stream.Measure)
+        for chord in measure.getElementsByClass(music21.chord.Chord)
+    }
+    assert root_voicings == {('C4', 'E4', 'G4')}
+
+    inverted_blocked = generator.generate_score(
+        _make_config(
+            seed=5,
+            measures=12,
+            chords=('Cmaj',),
+            chord_style='blocked',
+            inversions=True,
+        )
+    )
+    expected_voicings = {
+        ('C4', 'E4', 'G4'),
+        ('E4', 'G4', 'C5'),
+        ('G4', 'C5', 'E5'),
+    }
+    seen_voicings = {
+        tuple(pitch.nameWithOctave for pitch in chord.pitches)
+        for measure in inverted_blocked.parts[0].getElementsByClass(music21.stream.Measure)
+        for chord in measure.getElementsByClass(music21.chord.Chord)
+    }
+    assert seen_voicings.issubset(expected_voicings)
+    assert len(seen_voicings) == 3
+
+    inverted_broken = generator.generate_score(
+        _make_config(
+            seed=8,
+            measures=8,
+            note_probabilities={'eighth': 1.0},
+            chords=('Cmaj',),
+            chord_style='broken',
+            inversions=True,
+        )
+    )
+    for measure in inverted_broken.parts[0].getElementsByClass(music21.stream.Measure):
+        notes = [event for event in measure.notes if isinstance(event, music21.note.Note)]
+        for idx in range(0, len(notes), 3):
+            group = tuple(note.pitch.nameWithOctave for note in notes[idx : idx + 3])
+            assert group in expected_voicings
+
+
+@pytest.mark.parametrize(
+    ('root_octave', 'octave_shift', 'expected'),
+    [
+        pytest.param(4, 0, ('C4', 'E4', 'G4'), id='treble_zero'),
+        pytest.param(4, 1, ('C5', 'E5', 'G5'), id='treble_plus_one'),
+        pytest.param(4, -2, ('C2', 'E2', 'G2'), id='treble_minus_two'),
+        pytest.param(3, 0, ('C3', 'E3', 'G3'), id='bass_zero'),
+        pytest.param(3, 2, ('C5', 'E5', 'G5'), id='bass_plus_two'),
+        pytest.param(3, -1, ('C2', 'E2', 'G2'), id='bass_minus_one'),
+    ],
+)
+def test_resolve_chord_pitches_applies_root_octave_and_shift(
+    root_octave: int,
+    octave_shift: int,
+    expected: tuple[str, ...],
+) -> None:
+    """Shift chord pitches accurately for both treble and bass registers."""
+    pitches = generator.resolve_chord_pitches(
+        'Cmaj',
+        root_octave=root_octave,
+        octave_shift=octave_shift,
+    )
+    assert tuple(pitch.nameWithOctave for pitch in pitches) == expected
+
+
+def test_generate_score_octave_shift_transposes_by_exact_octaves() -> None:
+    """Transpose every pitch by exact octaves while preserving rhythms and structure."""
+    base_score = generator.generate_score(
+        _make_config(seed=321, measures=6, clef='both', inversions=True, octave_shift=0)
+    )
+    shifted_score = generator.generate_score(
+        _make_config(seed=321, measures=6, clef='both', inversions=True, octave_shift=-1)
+    )
+
+    for base_part, shifted_part in zip(base_score.parts, shifted_score.parts, strict=True):
+        for base_event, shifted_event in zip(
+            base_part.recurse().notesAndRests,
+            shifted_part.recurse().notesAndRests,
+            strict=True,
+        ):
+            assert type(base_event) is type(shifted_event)
+            assert base_event.quarterLength == shifted_event.quarterLength
+            base_ps = [pitch.ps for pitch in base_event.pitches]
+            shifted_ps = [pitch.ps for pitch in shifted_event.pitches]
+            assert shifted_ps == [value - 12 for value in base_ps]
+
+
+@pytest.mark.parametrize(
+    ('time_signature', 'note_probabilities', 'expected_durations', 'expected_rests'),
+    [
+        pytest.param(
+            models.TimeSignatureSpec(3, 4),
+            {'half': 1.0},
+            [2.0, 1.0],
+            [False, True],
+            id='half_in_three_four',
+        ),
+        pytest.param(
+            models.TimeSignatureSpec(5, 8),
+            {'quarter': 1.0},
+            [1.0, 1.0, 0.5],
+            [False, False, True],
+            id='quarter_in_five_eight',
+        ),
+        pytest.param(
+            models.TimeSignatureSpec(7, 8),
+            {'half': 1.0},
+            [2.0, 1.0, 0.5],
+            [False, True, True],
+            id='half_in_seven_eight',
+        ),
+    ],
+)
+def test_generate_score_pads_unfillable_remainders_with_filler_rests(
+    time_signature: models.TimeSignatureSpec,
+    note_probabilities: dict[str, float],
+    expected_durations: list[float],
+    expected_rests: list[bool],
+) -> None:
+    """Fill unfillable remainders greedily with standard rests summing to the measure."""
+    score = generator.generate_score(
+        _make_config(
+            measures=3,
+            time_signature=time_signature,
+            note_probabilities=note_probabilities,
+            chord_style='blocked',
+        )
+    )
+    for measure in score.parts[0].getElementsByClass(music21.stream.Measure):
+        events = list(measure.notesAndRests)
+        assert [float(event.quarterLength) for event in events] == expected_durations
+        assert [isinstance(event, music21.note.Rest) for event in events] == expected_rests
+        assert sum(float(event.quarterLength) for event in events) == pytest.approx(
+            time_signature.quarter_length
+        )
+
+
+def test_broken_chord_does_not_swallow_rest_slots() -> None:
+    """Treat rest slots as boundaries so broken chords never consume rests."""
+    chord_pitches = {'Cmaj': generator.resolve_chord_pitches('Cmaj')}
+    measure = music21.stream.Measure(number=1)
+    slots = [
+        models.MeasureSlot(duration_units=2, is_rest=False),
+        models.MeasureSlot(duration_units=2, is_rest=False),
+        models.MeasureSlot(duration_units=2, is_rest=True),
+        models.MeasureSlot(duration_units=2, is_rest=False),
+    ]
+
+    generator.populate_measure(
+        measure=measure,
+        slots=slots,
+        chord_pitches=chord_pitches,
+        chord_names=('Cmaj',),
+        chord_style='broken',
+        blocked_probability=0.0,
+        rng=random.Random(1),
+    )
+
+    events = list(measure.notesAndRests)
+    assert [type(event).__name__ for event in events] == ['Chord', 'Chord', 'Rest', 'Chord']
+
+
+def test_grand_staff_with_new_features_is_deterministic() -> None:
+    """Reproduce identical grand-staff scores with inversions, shift, and rests."""
+    cfg = _make_config(
+        seed=9876,
+        measures=6,
+        time_signature=models.TimeSignatureSpec(7, 8),
+        note_probabilities={'half': 0.5, 'quarter': 0.5},
+        clef='both',
+        inversions=True,
+        octave_shift=-1,
+    )
+    assert _score_signature(generator.generate_score(cfg)) == _score_signature(
+        generator.generate_score(cfg)
+    )

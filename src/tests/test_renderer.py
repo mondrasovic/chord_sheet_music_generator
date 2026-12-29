@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import pathlib
 import subprocess
+import xml.etree.ElementTree as ET
 from unittest import mock
 
 import music21
@@ -179,3 +180,38 @@ def test_export_musicxml_wraps_write_errors(tmp_path: pathlib.Path) -> None:
         with pytest.raises(renderer.RenderingError, match='Failed to export MusicXML') as exc_info:
             renderer.export_musicxml(score, output_path)
     assert exc_info.value.__cause__ is write_error
+
+
+def test_export_musicxml_supports_grand_staff_and_rests(tmp_path: pathlib.Path) -> None:
+    """Export a braced grand-staff score containing rests to valid MusicXML."""
+    score = music21.stream.Score()
+    treble_part = music21.stream.Part(id='treble')
+    treble_measure = music21.stream.Measure(number=1)
+    treble_measure.append(music21.clef.TrebleClef())
+    treble_measure.append(music21.meter.TimeSignature('4/4'))
+    treble_measure.append(music21.chord.Chord(['C4', 'E4', 'G4'], quarterLength=2.0))
+    treble_measure.append(music21.note.Rest(quarterLength=2.0))
+    treble_part.append(treble_measure)
+
+    bass_part = music21.stream.Part(id='bass')
+    bass_measure = music21.stream.Measure(number=1)
+    bass_measure.append(music21.clef.BassClef())
+    bass_measure.append(music21.meter.TimeSignature('4/4'))
+    bass_measure.append(music21.chord.Chord(['C3', 'E3', 'G3'], quarterLength=4.0))
+    bass_part.append(bass_measure)
+
+    score.insert(0, treble_part)
+    score.insert(0, bass_part)
+    score.insert(
+        0,
+        music21.layout.StaffGroup([treble_part, bass_part], symbol='brace', barTogether=True),
+    )
+
+    output_path = tmp_path / 'grand_staff.musicxml'
+    exported = renderer.export_musicxml(score, output_path)
+    root = ET.parse(exported).getroot()
+    part_groups = root.findall('.//part-group')
+    assert any(group.attrib.get('type') == 'start' for group in part_groups)
+    assert any(group.findtext('group-symbol') == 'brace' for group in part_groups)
+    assert root.find('.//rest') is not None
+    assert len(root.findall('./part')) == 2

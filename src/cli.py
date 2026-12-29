@@ -93,6 +93,30 @@ def build_parser() -> argparse.ArgumentParser:
         ),
     )
     parser.add_argument(
+        '--clef',
+        choices=config.SUPPORTED_CLEFS,
+        default=config.DEFAULT_CLEF,
+        help=(
+            "Clef staff to generate: treble, bass, or both (grand staff with "
+            "independent chords and rhythms per staff)."
+        ),
+    )
+    parser.add_argument(
+        '--inversions',
+        action='store_true',
+        default=config.DEFAULT_INVERSIONS,
+        help="Randomly select close-position chord inversions (disabled by default).",
+    )
+    parser.add_argument(
+        '--octave-shift',
+        type=int,
+        default=config.DEFAULT_OCTAVE_SHIFT,
+        help=(
+            "Optional fixed whole-octave pitch shift between "
+            f"{config.MIN_OCTAVE_SHIFT} and {config.MAX_OCTAVE_SHIFT} inclusive."
+        ),
+    )
+    parser.add_argument(
         '--musescore',
         type=str,
         default=config.DEFAULT_MUSESCORE_EXECUTABLE,
@@ -144,5 +168,8 @@ def build_generation_config(
         chords=tuple(args.chords),
         chord_style=args.chord_style,
         blocked_probability=args.blocked_probability,
+        clef=args.clef,
+        inversions=args.inversions,
+        octave_shift=args.octave_shift,
     )
     return config.validate_config(generation_config)

@@ -27,6 +27,9 @@ def test_help_displays_expected_options(capsys: pytest.CaptureFixture[str]) -> N
         '--note-probabilities',
         '--chord-style',
         '--blocked-probability',
+        '--clef',
+        '--inversions',
+        '--octave-shift',
         '--musescore',
     ]:
         assert option in help_text
@@ -54,6 +57,11 @@ def test_parse_args_accepts_full_argument_set() -> None:
             'both',
             '--blocked-probability',
             '0.6',
+            '--clef',
+            'both',
+            '--inversions',
+            '--octave-shift',
+            '-1',
             '--musescore',
             '/usr/bin/mscore',
         ]
@@ -67,6 +75,9 @@ def test_parse_args_accepts_full_argument_set() -> None:
     assert args.note_probabilities == 'half=0.5,quarter=0.5'
     assert args.chord_style == 'both'
     assert args.blocked_probability == pytest.approx(0.6)
+    assert args.clef == 'both'
+    assert args.inversions is True
+    assert args.octave_shift == -1
     assert args.musescore == '/usr/bin/mscore'
 
     built = cli.build_generation_config(args, resolved_seed=42)
@@ -77,6 +88,15 @@ def test_parse_args_accepts_full_argument_set() -> None:
     assert built.chords == ('Cmaj', 'Cmin', 'F')
     assert built.chord_style == 'both'
     assert built.blocked_probability == pytest.approx(0.6)
+    assert built.clef == 'both'
+    assert built.inversions is True
+    assert built.octave_shift == -1
+
+
+def test_parse_args_accepts_equals_negative_octave_shift() -> None:
+    """Support --octave-shift=-2 syntax for negative shifts."""
+    args = cli.parse_args(['--chords', 'Cmaj', '--octave-shift=-2'])
+    assert args.octave_shift == -2
 
 
 def test_parse_args_applies_defaults_and_short_aliases() -> None:
@@ -89,6 +109,9 @@ def test_parse_args_applies_defaults_and_short_aliases() -> None:
     assert args.chords == ['Cmaj']
     assert args.chord_style == config.DEFAULT_CHORD_STYLE
     assert args.blocked_probability == pytest.approx(config.DEFAULT_BLOCKED_PROBABILITY)
+    assert args.clef == config.DEFAULT_CLEF
+    assert args.inversions is config.DEFAULT_INVERSIONS
+    assert args.octave_shift == config.DEFAULT_OCTAVE_SHIFT
     assert args.musescore == config.DEFAULT_MUSESCORE_EXECUTABLE
 
 
@@ -98,6 +121,8 @@ def test_parse_args_applies_defaults_and_short_aliases() -> None:
         pytest.param([], id='missing_required_chords'),
         pytest.param(['--chords'], id='empty_chords_flag'),
         pytest.param(['--chords', 'Cmaj', '--chord-style', 'invalid'], id='invalid_chord_style'),
+        pytest.param(['--chords', 'Cmaj', '--clef', 'alto'], id='invalid_clef'),
+        pytest.param(['--chords', 'Cmaj', '--octave-shift', 'half'], id='non_integer_octave_shift'),
         pytest.param(['--chords', 'Cmaj', '--measures', 'abc'], id='non_integer_measures'),
         pytest.param(['--chords', 'Cmaj', '--seed', 'xyz'], id='non_integer_seed'),
         pytest.param(
@@ -151,6 +176,16 @@ def test_main_prints_generated_seed_when_omitted(
             ['--chords', 'UnknownChord'],
             'Unsupported chord',
             id='unknown_chord',
+        ),
+        pytest.param(
+            ['--chords', 'Cmaj', '--octave-shift', '3'],
+            'Octave shift must be between -2 and 2',
+            id='octave_shift_too_high',
+        ),
+        pytest.param(
+            ['--chords', 'Cmaj', '--octave-shift', '-3'],
+            'Octave shift must be between -2 and 2',
+            id='octave_shift_too_low',
         ),
     ],
 )

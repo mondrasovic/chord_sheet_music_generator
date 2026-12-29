@@ -44,6 +44,22 @@ class TimeSignatureSpec:
 
 
 @dataclasses.dataclass(frozen=True)
+class MeasureSlot:
+    """Represent a single rhythmic slot within a measure.
+
+    Attributes
+    ----------
+    duration_units
+        Slot duration in integer half-quarter-length (eighth-note) units.
+    is_rest
+        ``True`` if the slot is a filler rest rather than a chord/note event.
+    """
+
+    duration_units: int
+    is_rest: bool = False
+
+
+@dataclasses.dataclass(frozen=True)
 class GenerationConfig:
     """Store validated parameters required to generate an exercise score.
 
@@ -63,6 +79,13 @@ class GenerationConfig:
         Chord rendering style: ``'blocked'``, ``'broken'``, or ``'both'``.
     blocked_probability
         Probability of selecting a blocked chord when ``chord_style`` is ``'both'``.
+    clef
+        Clef selection: ``'treble'``, ``'bass'``, or ``'both'`` (grand staff).
+    inversions
+        Whether to choose a random close-position inversion per chord group.
+    octave_shift
+        Fixed whole-octave pitch transposition applied to generated chords
+        (between ``-2`` and ``2`` inclusive).
     """
 
     seed: int
@@ -72,6 +95,9 @@ class GenerationConfig:
     chords: tuple[str, ...]
     chord_style: str
     blocked_probability: float
+    clef: str = 'treble'
+    inversions: bool = False
+    octave_shift: int = 0
 
     def __post_init__(self) -> None:
         """Freeze the probability mapping to prevent post-construction mutation."""

@@ -10,15 +10,23 @@ import music21
 
 from src import config, models
 
-# Target octave for the lowest chord tone so root-position chords sit
-# legibly on the treble-clef staff (music21.harmony.ChordSymbol defaults
+# Target octaves for the lowest chord tone so root-position chords sit
+# legibly on treble and bass staves (music21.harmony.ChordSymbol defaults
 # to octave 2/3 bass voicings).
 DEFAULT_TREBLE_ROOT_OCTAVE: int = 4
+DEFAULT_BASS_ROOT_OCTAVE: int = 3
+CLEF_ROOT_OCTAVES: dict[str, int] = {
+    'treble': DEFAULT_TREBLE_ROOT_OCTAVE,
+    'bass': DEFAULT_BASS_ROOT_OCTAVE,
+}
 
 
 def resolve_chord_pitches(
     chord_name: str,
     chord_definitions: Mapping[str, str] | None = None,
+    *,
+    root_octave: int = DEFAULT_TREBLE_ROOT_OCTAVE,
+    octave_shift: int = 0,
 ) -> tuple[music21.pitch.Pitch, ...]:
     """Derive ascending chord-tone pitches for a configured chord name.
 
@@ -29,6 +37,10 @@ def resolve_chord_pitches(
     chord_definitions
         Optional override mapping chord names to ``music21`` chord symbols.
         Defaults to :data:`src.config.CHORD_DEFINITIONS`.
+    root_octave
+        Target octave for the lowest chord tone before applying ``octave_shift``.
+    octave_shift
+        Additional fixed whole-octave pitch transposition.
 
     Returns
     -------
@@ -55,27 +67,62 @@ def resolve_chord_pitches(
             f"Chord definition for {chord_name!r} ({symbol_text!r}) produced no pitches."
         )
 
-    octave_shift = DEFAULT_TREBLE_ROOT_OCTAVE - (pitches[0].octave or DEFAULT_TREBLE_ROOT_OCTAVE)
+    total_octave_shift = (root_octave - (pitches[0].octave or root_octave)) + octave_shift
     normalized: list[music21.pitch.Pitch] = []
     for pitch in pitches:
         shifted = copy.deepcopy(pitch)
         if shifted.octave is not None:
-            shifted.octave += octave_shift
+            shifted.octave += total_octave_shift
         normalized.append(shifted)
     return tuple(normalized)
+
+
+def invert_pitches(
+    pitches: Sequence[music21.pitch.Pitch],
+    inversion: int,
+) -> tuple[music21.pitch.Pitch, ...]:
+    """Return a close-position inversion of ascending chord pitches.
+
+    Parameters
+    ----------
+    pitches
+        Sequence of chord pitches ordered from lowest to highest.
+    inversion
+        Inversion index in ``[0, len(pitches) - 1]`` (``0`` is root position).
+
+    Returns
+    -------
+    New tuple of deep-copied inverted pitches ordered from lowest to highest.
+    """
+    if not pitches:
+        raise ValueError("Cannot invert an empty pitch sequence.")
+    if isinstance(inversion, bool) or not (0 <= inversion < len(pitches)):
+        raise ValueError(
+            f"Inversion index must be between 0 and {len(pitches) - 1} inclusive, got {inversion}."
+        )
+
+    result = [copy.deepcopy(pitch) for pitch in pitches]
+    for _ in range(inversion):
+        lowest = result.pop(0)
+        if lowest.octave is not None:
+            lowest.octave += 1
+        result.append(lowest)
+        result.sort(key=lambda pitch: pitch.ps)
+    return tuple(result)
 
 
 def generate_measure_slots(
     time_signature: models.TimeSignatureSpec,
     note_probabilities: Mapping[str, float],
     rng: random.Random,
-) -> list[int]:
-    """Generate rhythmic slot durations that exactly fill one measure.
+) -> list[models.MeasureSlot]:
+    """Generate rhythmic slots that exactly fill one measure.
 
     Selection probabilities at each step are conditional on the note durations
     that fit within the remaining measure length and leave a reachable remainder.
-    Consequently, observed note frequencies may differ from the configured
-    unconditional probabilities.
+    When no reachable remainder exists, any fitting active note duration may be
+    chosen, and any leftover duration where no active note fits is decomposed
+    greedily into standard filler rests.
 
     Parameters
     ----------
@@ -88,7 +135,7 @@ def generate_measure_slots(
 
     Returns
     -------
-    List of slot durations in integer half-quarter-length units.
+    List of :class:`src.models.MeasureSlot` entries summing to the measure duration.
     """
     target_units = time_signature.duration_units
     active_entries = [
@@ -96,29 +143,44 @@ def generate_measure_slots(
         for note_type, probability in note_probabilities.items()
         if probability > 0.0
     ]
+    if not active_entries or min(duration for _, duration, _ in active_entries) > target_units:
+        active_names = ', '.join(note_type for note_type, _, _ in active_entries)
+        raise config.ConfigurationError(
+            f"No selected note type ({active_names}) fits in a "
+            f"{time_signature} measure ({time_signature.quarter_length} quarter lengths)."
+        )
+
     reachable = config.compute_reachable_durations(
         target_units,
         [duration for _, duration, _ in active_entries],
     )
-    if not reachable[target_units]:
-        active_names = ', '.join(note_type for note_type, _, _ in active_entries)
-        raise config.ConfigurationError(
-            f"Selected note types ({active_names}) cannot exactly fill a "
-            f"{time_signature} measure ({time_signature.quarter_length} quarter lengths)."
-        )
 
-    slots: list[int] = []
+    slots: list[models.MeasureSlot] = []
     remaining = target_units
     while remaining > 0:
-        candidates = [
+        reachable_candidates = [
             (duration, probability)
             for _, duration, probability in active_entries
             if duration <= remaining and reachable[remaining - duration]
         ]
+        if reachable_candidates:
+            candidates = reachable_candidates
+        else:
+            candidates = [
+                (duration, probability)
+                for _, duration, probability in active_entries
+                if duration <= remaining
+            ]
+
+        if not candidates:
+            for rest_duration in config.decompose_rest_durations(remaining):
+                slots.append(models.MeasureSlot(duration_units=rest_duration, is_rest=True))
+            break
+
         durations = [duration for duration, _ in candidates]
         weights = [probability for _, probability in candidates]
         selected_duration = rng.choices(durations, weights=weights, k=1)[0]
-        slots.append(selected_duration)
+        slots.append(models.MeasureSlot(duration_units=selected_duration, is_rest=False))
         remaining -= selected_duration
 
     return slots
@@ -164,29 +226,32 @@ def _create_broken_chord_notes(
 
 def populate_measure(
     measure: music21.stream.Measure,
-    slot_durations: Sequence[int],
+    slots: Sequence[models.MeasureSlot],
     chord_pitches: Mapping[str, tuple[music21.pitch.Pitch, ...]],
     chord_names: Sequence[str],
     chord_style: str,
     blocked_probability: float,
     rng: random.Random,
+    *,
+    inversions: bool = False,
 ) -> None:
-    """Fill a measure with blocked and/or broken chord events.
+    """Fill a measure with blocked/broken chord events and filler rests.
 
-    Each blocked chord consumes one slot. Each broken chord consumes one slot
-    per chord tone in ascending order. If fewer slots remain than chord tones,
-    a blocked chord is placed in the current slot instead of emitting an
-    incomplete arpeggio. In ``'broken'`` mode, this boundary fallback can
-    therefore produce trailing blocked chords.
+    Each rest slot emits a :class:`music21.note.Rest`. Each blocked chord
+    consumes one note slot. Each broken chord consumes one note slot per chord
+    tone in ascending order without crossing into a rest slot. If fewer
+    contiguous note slots remain than chord tones, a blocked chord is placed in
+    the current slot instead of emitting an incomplete arpeggio. In ``'broken'``
+    mode, this boundary fallback can therefore produce trailing blocked chords.
 
     Parameters
     ----------
     measure
         Target ``music21`` measure to populate.
-    slot_durations
-        Rhythmic slot durations in integer half-quarter-length units.
+    slots
+        Rhythmic slot sequence including any filler rest slots.
     chord_pitches
-        Mapping from selected chord names to their ascending chord pitches.
+        Mapping from selected chord names to their ascending base chord pitches.
     chord_names
         Ordered sequence of chord names to sample uniformly from.
     chord_style
@@ -195,38 +260,109 @@ def populate_measure(
         Probability of selecting a blocked chord when ``chord_style`` is ``'both'``.
     rng
         Local random number generator instance.
+    inversions
+        When ``True``, randomly select a close-position inversion per chord group.
     """
     index = 0
-    total_slots = len(slot_durations)
+    total_slots = len(slots)
     while index < total_slots:
-        chord_name = rng.choice(chord_names)
-        pitches = chord_pitches[chord_name]
-        group_style = _select_group_style(chord_style, blocked_probability, rng)
-        remaining_slots = total_slots - index
+        current_slot = slots[index]
+        if current_slot.is_rest:
+            measure.append(music21.note.Rest(quarterLength=current_slot.duration_units / 2))
+            index += 1
+            continue
 
-        if group_style == 'broken' and remaining_slots >= len(pitches):
-            group_durations = slot_durations[index : index + len(pitches)]
+        available_note_slots = 0
+        while (
+            index + available_note_slots < total_slots
+            and not slots[index + available_note_slots].is_rest
+        ):
+            available_note_slots += 1
+
+        chord_name = rng.choice(chord_names)
+        base_pitches = chord_pitches[chord_name]
+        if inversions:
+            inversion = rng.randrange(len(base_pitches))
+            pitches = invert_pitches(base_pitches, inversion)
+        else:
+            pitches = base_pitches
+
+        group_style = _select_group_style(chord_style, blocked_probability, rng)
+
+        if group_style == 'broken' and available_note_slots >= len(pitches):
+            group_durations = [slot.duration_units for slot in slots[index : index + len(pitches)]]
             for note_event in _create_broken_chord_notes(pitches, group_durations):
                 measure.append(note_event)
             index += len(pitches)
         else:
-            measure.append(_create_blocked_chord(pitches, slot_durations[index]))
+            measure.append(_create_blocked_chord(pitches, current_slot.duration_units))
             index += 1
+
+
+def _build_staff_part(
+    clef_name: str,
+    generation_config: models.GenerationConfig,
+    rng: random.Random,
+    chord_definitions: Mapping[str, str] | None = None,
+) -> music21.stream.Part:
+    """Build a single-staff part for either the treble or bass clef."""
+    root_octave = CLEF_ROOT_OCTAVES[clef_name]
+    chord_pitches = {
+        chord_name: resolve_chord_pitches(
+            chord_name,
+            chord_definitions=chord_definitions,
+            root_octave=root_octave,
+            octave_shift=generation_config.octave_shift,
+        )
+        for chord_name in dict.fromkeys(generation_config.chords)
+    }
+
+    part = music21.stream.Part(id=clef_name)
+    time_signature = generation_config.time_signature
+
+    for measure_number in range(1, generation_config.measures + 1):
+        measure = music21.stream.Measure(number=measure_number)
+        if measure_number == 1:
+            clef_obj: music21.clef.Clef = (
+                music21.clef.TrebleClef() if clef_name == 'treble' else music21.clef.BassClef()
+            )
+            measure.append(clef_obj)
+            measure.append(music21.meter.TimeSignature(str(time_signature)))
+
+        slots = generate_measure_slots(
+            time_signature=time_signature,
+            note_probabilities=generation_config.note_probabilities,
+            rng=rng,
+        )
+        populate_measure(
+            measure=measure,
+            slots=slots,
+            chord_pitches=chord_pitches,
+            chord_names=generation_config.chords,
+            chord_style=generation_config.chord_style,
+            blocked_probability=generation_config.blocked_probability,
+            rng=rng,
+            inversions=generation_config.inversions,
+        )
+        part.append(measure)
+
+    return part
 
 
 def generate_score(
     generation_config: models.GenerationConfig,
     chord_definitions: Mapping[str, str] | None = None,
 ) -> music21.stream.Score:
-    """Generate a randomized single-staff piano chord recognition score.
+    """Generate a randomized piano chord recognition score.
 
-    The score contains a single treble-clef part with no chord labels or
-    symbols that would reveal the identity of the generated chords.
+    Depending on ``generation_config.clef``, the score contains a single
+    treble-clef part, a single bass-clef part, or both joined as a grand staff.
+    No chord labels or symbols that would reveal chord identity are added.
 
     Parameters
     ----------
     generation_config
-        Generation configuration specifying seed, meter, chords, and rhythm rules.
+        Generation configuration specifying seed, meter, clef, chords, and rhythm rules.
     chord_definitions
         Optional override mapping chord names to ``music21`` chord symbols.
         Defaults to :data:`src.config.CHORD_DEFINITIONS`.
@@ -238,36 +374,20 @@ def generate_score(
     validated_config = config.validate_config(generation_config)
     rng = random.Random(validated_config.seed)
 
-    chord_pitches = {
-        chord_name: resolve_chord_pitches(chord_name, chord_definitions=chord_definitions)
-        for chord_name in dict.fromkeys(validated_config.chords)
-    }
-
     score = music21.stream.Score()
-    part = music21.stream.Part()
-    time_signature = validated_config.time_signature
-
-    for measure_number in range(1, validated_config.measures + 1):
-        measure = music21.stream.Measure(number=measure_number)
-        if measure_number == 1:
-            measure.append(music21.clef.TrebleClef())
-            measure.append(music21.meter.TimeSignature(str(time_signature)))
-
-        slot_durations = generate_measure_slots(
-            time_signature=time_signature,
-            note_probabilities=validated_config.note_probabilities,
-            rng=rng,
+    if validated_config.clef == 'both':
+        treble_part = _build_staff_part('treble', validated_config, rng, chord_definitions)
+        bass_part = _build_staff_part('bass', validated_config, rng, chord_definitions)
+        score.insert(0, treble_part)
+        score.insert(0, bass_part)
+        staff_group = music21.layout.StaffGroup(
+            [treble_part, bass_part],
+            symbol='brace',
+            barTogether=True,
         )
-        populate_measure(
-            measure=measure,
-            slot_durations=slot_durations,
-            chord_pitches=chord_pitches,
-            chord_names=validated_config.chords,
-            chord_style=validated_config.chord_style,
-            blocked_probability=validated_config.blocked_probability,
-            rng=rng,
-        )
-        part.append(measure)
+        score.insert(0, staff_group)
+    else:
+        part = _build_staff_part(validated_config.clef, validated_config, rng, chord_definitions)
+        score.append(part)
 
-    score.append(part)
     return score

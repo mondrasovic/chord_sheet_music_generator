@@ -4,10 +4,11 @@ A minimal Python CLI proof of concept that generates printable sheet music conta
 
 ## Features
 
-- Generates a single treble-clef staff with root-position chords derived via `music21.harmony.ChordSymbol` and shifted by whole octaves so the root starts in octave 4 for legibility.
+- Generates treble-clef, bass-clef, or braced grand-staff (`both`) sheet music with chords derived via `music21.harmony.ChordSymbol` (default root octave `4` in treble clef, `3` in bass clef).
+- Optionally applies random close-position chord inversions (`--inversions`, off by default) and fixed whole-octave pitch shifts (`--octave-shift` in `-2..2`, default `0`).
 - Never prints chord symbols or labels on the sheet music.
 - Supports configurable measures, time signatures (denominators `2`, `4`, `8`), chord selections, note-type probability distributions, and chord style (`blocked`, `broken`, or `both`).
-- Guarantees exact measure filling using integer half-quarter-length (eighth-note) units and dynamic-programming reachability checks.
+- Guarantees exact measure filling using integer half-quarter-length (eighth-note) units, dynamic-programming reachability checks, and greedy standard filler rests when active note durations cannot fill a remaining gap.
 - Supports reproducible exercises via `--seed` using a local `random.Random` instance.
 - Exports an intermediate MusicXML file next to the target PDF and converts it using an external MuseScore executable.
 
@@ -56,6 +57,9 @@ python main.py \
     --note-probabilities whole=0.1,half=0.2,quarter=0.4,eighth=0.3 \
     --chord-style both \
     --blocked-probability 0.6 \
+    --clef both \
+    --inversions \
+    --octave-shift -1 \
     --musescore mscore
 ```
 
@@ -83,6 +87,9 @@ python main.py --help
 | `--note-probabilities` | `whole=0.1,half=0.2,quarter=0.4,eighth=0.3` |
 | `--chord-style` | `both` |
 | `--blocked-probability` | `0.5` |
+| `--clef` | `treble` |
+| `--inversions` | `False` (flag omitted) |
+| `--octave-shift` | `0` |
 | `--musescore` | `mscore` |
 
 ### Reproducing an exercise
@@ -97,9 +104,17 @@ Re-running the same command with `--seed <number>` reproduces the exact musical 
 
 ## Behavior Notes
 
-### Note probabilities and measure filling
+### Note probabilities, measure filling, and filler rests
 
 Every measure is filled exactly using integer half-quarter-length units (`whole=8`, `half=4`, `quarter=2`, `eighth=1`). At each step, candidate durations are filtered to those that fit in the remaining measure length and leave a reachable remainder. Therefore, effective selection probabilities are conditional on the remaining space, and observed frequencies may differ from the configured unconditional probabilities.
+
+When active note durations cannot reach zero exactly (for example, `half=1.0` in `3/4` or `half=1.0` in `7/8`), any fitting active note duration may be chosen, and any leftover duration where no active note fits is padded greedily with the largest standard rests (`whole`, `half`, `quarter`, `eighth`). Fillable configurations never emit rests. Configurations where no active note fits inside an empty measure (for example, `whole=1.0` in `3/4`) are still rejected.
+
+### Clefs, inversions, and octave shift
+
+- **Clef (`--clef`)**: `treble` (default root octave `4`), `bass` (default root octave `3`), or `both` (a braced piano grand staff). In `both` mode, treble and bass chords and rhythms are generated independently.
+- **Inversions (`--inversions`)**: Off by default. When enabled, each chord group uniformly samples a close-position inversion from `0` (root position) up to `len(pitches) - 1`. Broken chords emit tones in the inverted ascending pitch order.
+- **Octave shift (`--octave-shift`)**: Optional fixed integer shift from `-2` to `2` inclusive (default `0`), transposing generated note pitches by whole octaves without adding `8va`/`8vb` markings.
 
 ### Blocked and broken chords
 
@@ -137,7 +152,6 @@ Unit tests mock external MuseScore invocation and do not require MuseScore to be
 
 ## Limitations (Proof of Concept)
 
-- Single treble-clef staff only (no grand staff or bass clef).
-- Root-position chords only (no inversions or custom voicings).
-- No rests, ties, dotted notes, or tuplets.
+- In `--clef both` mode, treble and bass chords are theoretically independent (no voice leading or harmonic progression constraints).
+- No ties, dotted notes, tuplets, or `8va`/`8vb` ottava markings.
 - No audio playback, MIDI export, or GUI.

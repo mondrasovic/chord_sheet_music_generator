@@ -189,6 +189,94 @@ def test_validate_blocked_probability_rejects_invalid_values(probability: float)
 
 
 @pytest.mark.parametrize(
+    'clef',
+    [
+        pytest.param('treble', id='treble'),
+        pytest.param('bass', id='bass'),
+        pytest.param('both', id='both'),
+    ],
+)
+def test_validate_clef_accepts_supported_values(clef: str) -> None:
+    """Accept supported clef selections."""
+    assert config.validate_clef(clef) == clef
+
+
+@pytest.mark.parametrize(
+    'clef',
+    [
+        pytest.param('', id='empty_clef'),
+        pytest.param('alto', id='unsupported_alto'),
+        pytest.param('TREBLE', id='wrong_case'),
+    ],
+)
+def test_validate_clef_rejects_unsupported_values(clef: str) -> None:
+    """Reject unsupported clef identifiers."""
+    with pytest.raises(config.ConfigurationError, match='Unsupported clef'):
+        config.validate_clef(clef)
+
+
+@pytest.mark.parametrize('flag', [True, False])
+def test_validate_inversions_accepts_booleans(flag: bool) -> None:
+    """Accept boolean values for the inversions flag."""
+    assert config.validate_inversions(flag) is flag
+
+
+@pytest.mark.parametrize('flag', [1, 0, 'true', None])
+def test_validate_inversions_rejects_non_booleans(flag: object) -> None:
+    """Reject non-boolean values for the inversions flag."""
+    with pytest.raises(config.ConfigurationError, match='must be a boolean'):
+        config.validate_inversions(flag)  # type: ignore[arg-type]
+
+
+@pytest.mark.parametrize('octave_shift', [-2, -1, 0, 1, 2])
+def test_validate_octave_shift_accepts_supported_range(octave_shift: int) -> None:
+    """Accept integer octave shifts within [-2, 2]."""
+    assert config.validate_octave_shift(octave_shift) == octave_shift
+
+
+@pytest.mark.parametrize(
+    'octave_shift',
+    [
+        pytest.param(-3, id='below_min'),
+        pytest.param(3, id='above_max'),
+        pytest.param(True, id='boolean_true'),
+        pytest.param(False, id='boolean_false'),
+        pytest.param(1.0, id='float_value'),
+    ],
+)
+def test_validate_octave_shift_rejects_invalid_values(octave_shift: object) -> None:
+    """Reject non-integer, boolean, or out-of-range octave shifts."""
+    with pytest.raises(config.ConfigurationError, match='Octave shift'):
+        config.validate_octave_shift(octave_shift)  # type: ignore[arg-type]
+
+
+@pytest.mark.parametrize(
+    ('remaining_units', 'expected'),
+    [
+        pytest.param(0, [], id='zero_remaining'),
+        pytest.param(1, [1], id='eighth_rest'),
+        pytest.param(2, [2], id='quarter_rest'),
+        pytest.param(3, [2, 1], id='quarter_and_eighth'),
+        pytest.param(4, [4], id='half_rest'),
+        pytest.param(5, [4, 1], id='half_and_eighth'),
+        pytest.param(7, [4, 2, 1], id='half_quarter_eighth'),
+    ],
+)
+def test_decompose_rest_durations_uses_largest_standard_rests(
+    remaining_units: int,
+    expected: list[int],
+) -> None:
+    """Decompose leftover units greedily into descending standard rest durations."""
+    assert config.decompose_rest_durations(remaining_units) == expected
+
+
+def test_decompose_rest_durations_rejects_negative_units() -> None:
+    """Reject negative remaining duration units."""
+    with pytest.raises(config.ConfigurationError, match='non-negative'):
+        config.decompose_rest_durations(-1)
+
+
+@pytest.mark.parametrize(
     ('time_signature', 'probabilities'),
     [
         pytest.param(
@@ -197,37 +285,52 @@ def test_validate_blocked_probability_rejects_invalid_values(probability: float)
             id='whole_only_in_three_four',
         ),
         pytest.param(
-            models.TimeSignatureSpec(5, 8),
-            {'half': 1.0},
-            id='half_only_in_five_eight',
+            models.TimeSignatureSpec(2, 4),
+            {'whole': 1.0},
+            id='whole_only_in_two_four',
         ),
+    ],
+)
+def test_validate_fillable_measure_rejects_when_no_note_fits(
+    time_signature: models.TimeSignatureSpec,
+    probabilities: dict[str, float],
+) -> None:
+    """Reject configurations where no active note fits inside an empty measure."""
+    with pytest.raises(config.ConfigurationError, match='No selected note type'):
+        config.validate_fillable_measure(time_signature, probabilities)
+
+
+@pytest.mark.parametrize(
+    ('time_signature', 'probabilities'),
+    [
         pytest.param(
-            models.TimeSignatureSpec(7, 8),
-            {'whole': 0.5, 'half': 0.5},
-            id='even_notes_in_odd_eighth_meter',
+            models.TimeSignatureSpec(3, 4),
+            {'whole': 0.5, 'quarter': 0.5},
+            id='subset_fills_exactly',
         ),
         pytest.param(
             models.TimeSignatureSpec(3, 4),
             {'whole': 0.5, 'half': 0.5},
-            id='whole_and_half_in_three_four',
+            id='unfillable_remainder_padded_with_rest',
+        ),
+        pytest.param(
+            models.TimeSignatureSpec(5, 8),
+            {'half': 1.0},
+            id='half_in_five_eight_uses_rest',
+        ),
+        pytest.param(
+            models.TimeSignatureSpec(7, 8),
+            {'whole': 0.5, 'half': 0.5},
+            id='even_notes_in_seven_eight_use_rests',
         ),
     ],
 )
-def test_validate_fillable_measure_rejects_unreachable_durations(
+def test_validate_fillable_measure_accepts_when_at_least_one_note_fits(
     time_signature: models.TimeSignatureSpec,
     probabilities: dict[str, float],
 ) -> None:
-    """Reject configurations whose active note values cannot fill a measure exactly."""
-    with pytest.raises(config.ConfigurationError, match='cannot exactly fill'):
-        config.validate_fillable_measure(time_signature, probabilities)
-
-
-def test_validate_fillable_measure_accepts_partially_usable_distribution() -> None:
-    """Allow a distribution when at least a subset of positive-probability notes fills exactly."""
-    config.validate_fillable_measure(
-        models.TimeSignatureSpec(3, 4),
-        {'whole': 0.5, 'quarter': 0.5},
-    )
+    """Allow distributions where at least one active note fits and rests can fill remainders."""
+    config.validate_fillable_measure(time_signature, probabilities)
 
 
 def test_validate_config_returns_frozen_copy() -> None:
@@ -240,8 +343,14 @@ def test_validate_config_returns_frozen_copy() -> None:
         chords=('Cmaj', 'F'),
         chord_style='both',
         blocked_probability=0.5,
+        clef='both',
+        inversions=True,
+        octave_shift=-1,
     )
     validated = config.validate_config(raw)
     assert validated == raw
+    assert validated.clef == 'both'
+    assert validated.inversions is True
+    assert validated.octave_shift == -1
     with pytest.raises(TypeError):
         validated.note_probabilities['quarter'] = 0.2  # type: ignore[index]

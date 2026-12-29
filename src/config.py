@@ -31,6 +31,12 @@ PROBABILITY_TOLERANCE: float = 1e-6
 SUPPORTED_CHORD_STYLES: tuple[str, ...] = ('blocked', 'broken', 'both')
 DEFAULT_CHORD_STYLE: str = 'both'
 DEFAULT_BLOCKED_PROBABILITY: float = 0.5
+SUPPORTED_CLEFS: tuple[str, ...] = ('treble', 'bass', 'both')
+DEFAULT_CLEF: str = 'treble'
+DEFAULT_INVERSIONS: bool = False
+MIN_OCTAVE_SHIFT: int = -2
+MAX_OCTAVE_SHIFT: int = 2
+DEFAULT_OCTAVE_SHIFT: int = 0
 DEFAULT_MEASURES: int = 8
 DEFAULT_TIME_SIGNATURE: str = '4/4'
 DEFAULT_OUTPUT_PATH: pathlib.Path = pathlib.Path('output/exercise.pdf')
@@ -299,6 +305,90 @@ def validate_blocked_probability(blocked_probability: float) -> float:
     return float(blocked_probability)
 
 
+def validate_clef(clef: str) -> str:
+    """Validate the requested clef selection.
+
+    Parameters
+    ----------
+    clef
+        Clef identifier (``'treble'``, ``'bass'``, or ``'both'``).
+
+    Returns
+    -------
+    The validated clef identifier.
+    """
+    if clef not in SUPPORTED_CLEFS:
+        supported = ', '.join(SUPPORTED_CLEFS)
+        raise ConfigurationError(f"Unsupported clef {clef!r}. Supported clefs are: {supported}.")
+    return clef
+
+
+def validate_inversions(inversions: bool) -> bool:
+    """Validate that the chord inversions flag is a boolean.
+
+    Parameters
+    ----------
+    inversions
+        Whether to randomly invert generated chords.
+
+    Returns
+    -------
+    The validated boolean flag.
+    """
+    if not isinstance(inversions, bool):
+        raise ConfigurationError(f"Inversions flag must be a boolean, got {inversions!r}.")
+    return inversions
+
+
+def validate_octave_shift(octave_shift: int) -> int:
+    """Validate that the octave shift is an integer within ``[-2, 2]``.
+
+    Parameters
+    ----------
+    octave_shift
+        Fixed whole-octave pitch transposition.
+
+    Returns
+    -------
+    The validated octave shift integer.
+    """
+    if isinstance(octave_shift, bool) or not isinstance(octave_shift, int):
+        raise ConfigurationError(f"Octave shift must be an integer, got {octave_shift!r}.")
+    if not (MIN_OCTAVE_SHIFT <= octave_shift <= MAX_OCTAVE_SHIFT):
+        raise ConfigurationError(
+            f"Octave shift must be between {MIN_OCTAVE_SHIFT} and {MAX_OCTAVE_SHIFT} inclusive, "
+            f"got {octave_shift}."
+        )
+    return octave_shift
+
+
+def decompose_rest_durations(remaining_units: int) -> list[int]:
+    """Decompose remaining duration units into standard rest durations.
+
+    Uses a greedy largest-first strategy over :data:`NOTE_DURATION_UNITS`.
+
+    Parameters
+    ----------
+    remaining_units
+        Leftover measure duration in integer half-quarter-length units.
+
+    Returns
+    -------
+    List of rest durations in descending order summing to ``remaining_units``.
+    """
+    if remaining_units < 0:
+        raise ConfigurationError(
+            f"Remaining duration units must be non-negative, got {remaining_units}."
+        )
+    rest_units: list[int] = []
+    remaining = remaining_units
+    for duration in sorted(NOTE_DURATION_UNITS.values(), reverse=True):
+        while remaining >= duration:
+            rest_units.append(duration)
+            remaining -= duration
+    return rest_units
+
+
 def compute_reachable_durations(
     target_units: int,
     available_durations: Sequence[int],
@@ -336,7 +426,10 @@ def validate_fillable_measure(
     time_signature: models.TimeSignatureSpec,
     note_probabilities: Mapping[str, float],
 ) -> None:
-    """Ensure positive-probability note types can fill a measure exactly.
+    """Ensure at least one positive-probability note fits inside a measure.
+
+    Partial remainders that cannot be filled exactly by active note types are
+    padded with filler rests during measure generation.
 
     Parameters
     ----------
@@ -351,13 +444,12 @@ def validate_fillable_measure(
         for note_type, probability in note_probabilities.items()
         if probability > 0.0
     ]
-    reachable = compute_reachable_durations(target_units, active_durations)
-    if not reachable[target_units]:
+    if not active_durations or min(active_durations) > target_units:
         active_names = ', '.join(
             note_type for note_type, probability in note_probabilities.items() if probability > 0.0
         )
         raise ConfigurationError(
-            f"Selected note types ({active_names}) cannot exactly fill a "
+            f"No selected note type ({active_names}) fits in a "
             f"{time_signature} measure ({time_signature.quarter_length} quarter lengths)."
         )
 
@@ -380,6 +472,9 @@ def validate_config(generation_config: models.GenerationConfig) -> models.Genera
     chords = validate_chords(generation_config.chords)
     chord_style = validate_chord_style(generation_config.chord_style)
     blocked_probability = validate_blocked_probability(generation_config.blocked_probability)
+    clef = validate_clef(generation_config.clef)
+    inversions = validate_inversions(generation_config.inversions)
+    octave_shift = validate_octave_shift(generation_config.octave_shift)
     validate_fillable_measure(time_signature, note_probabilities)
 
     return models.GenerationConfig(
@@ -390,4 +485,7 @@ def validate_config(generation_config: models.GenerationConfig) -> models.Genera
         chords=chords,
         chord_style=chord_style,
         blocked_probability=blocked_probability,
+        clef=clef,
+        inversions=inversions,
+        octave_shift=octave_shift,
     )
