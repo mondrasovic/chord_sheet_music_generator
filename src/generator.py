@@ -250,12 +250,24 @@ def _annotate_measure_answers(
     measure: music21.stream.Measure,
     chord_labels: Sequence[str],
 ) -> None:
-    """Insert a plain chord-name text annotation above the start of a measure."""
+    """Insert a compact chord-symbol annotation above the start of a measure."""
     if not chord_labels:
         return
     expression = music21.expressions.TextExpression(', '.join(chord_labels))
     expression.placement = 'above'
+    if isinstance(expression.style, music21.style.TextStyle):
+        expression.style.fontSize = config.ANSWER_FONT_SIZE
     measure.insert(0.0, expression)
+
+
+def _apply_score_presentation(score: music21.stream.Score) -> None:
+    """Configure document metadata and barline engraving defaults."""
+    score.metadata = music21.metadata.Metadata(
+        title=config.DEFAULT_SCORE_TITLE,
+        composer=config.DEFAULT_SCORE_COMPOSER,
+    )
+    if isinstance(score.style, music21.style.StreamStyle):
+        score.style.lineWidths = [('light barline', config.LIGHT_BARLINE_WIDTH_TENTHS)]
 
 
 def populate_measure(
@@ -271,6 +283,7 @@ def populate_measure(
     octave_shift: int = 0,
     octave_shift_mode: str = config.DEFAULT_OCTAVE_SHIFT_MODE,
     show_answers: bool = False,
+    chord_symbols: Mapping[str, str] | None = None,
 ) -> list[OttavaRun]:
     """Fill a measure with blocked/broken chord events, filler rests, and optional labels.
 
@@ -306,13 +319,17 @@ def populate_measure(
         Octave-shift regime: ``'fixed'`` or ``'random'``.
     show_answers
         When ``True``, insert a single ``TextExpression`` above the measure
-        listing plain chord names in playback order without touching ``rng``.
+        listing compact chord symbols in playback order without touching ``rng``.
+    chord_symbols
+        Optional mapping from user-facing chord names to compact display symbols.
+        Defaults to :data:`src.config.CHORD_DEFINITIONS`.
 
     Returns
     -------
     Contiguous runs of ``(shift, elements)`` emitted in this measure for
     attaching ``8va``/``8vb`` spanners.
     """
+    symbol_map = config.CHORD_DEFINITIONS if chord_symbols is None else chord_symbols
     shifted_runs: list[OttavaRun] = []
     chord_labels: list[str] = []
     active_run_open = False
@@ -362,7 +379,7 @@ def populate_measure(
             emitted_events = [blocked_chord]
             index += 1
 
-        chord_labels.append(chord_name)
+        chord_labels.append(symbol_map.get(chord_name, chord_name))
         if active_run_open and shifted_runs[-1][0] == group_shift:
             shifted_runs[-1][1].extend(emitted_events)
         else:
@@ -383,10 +400,11 @@ def _build_staff_part(
 ) -> music21.stream.Part:
     """Build a single-staff part for either the treble or bass clef."""
     root_octave = CLEF_ROOT_OCTAVES[clef_name]
+    definitions = config.CHORD_DEFINITIONS if chord_definitions is None else chord_definitions
     chord_pitches = {
         chord_name: resolve_chord_pitches(
             chord_name,
-            chord_definitions=chord_definitions,
+            chord_definitions=definitions,
             root_octave=root_octave,
         )
         for chord_name in dict.fromkeys(generation_config.chords)
@@ -423,6 +441,7 @@ def _build_staff_part(
             octave_shift=generation_config.octave_shift,
             octave_shift_mode=generation_config.octave_shift_mode,
             show_answers=generation_config.show_answers,
+            chord_symbols=definitions,
         )
         starts_with_rest = bool(slots and slots[0].is_rest)
         if (
@@ -471,6 +490,7 @@ def generate_score(
     rng = random.Random(validated_config.seed)
 
     score = music21.stream.Score()
+    _apply_score_presentation(score)
     if validated_config.clef == 'both':
         treble_part = _build_staff_part('treble', validated_config, rng, chord_definitions)
         bass_part = _build_staff_part('bass', validated_config, rng, chord_definitions)

@@ -788,7 +788,7 @@ def test_broken_chord_does_not_swallow_rest_slots() -> None:
 
 
 def test_show_answers_enabled_adds_above_measure_annotations_matching_chords() -> None:
-    """Insert one plain-text annotation per measure above offset 0.0 excluding rests."""
+    """Insert one compact chord-symbol annotation per measure above offset 0.0 excluding rests."""
     chord_pitches = {
         'Cmaj': generator.resolve_chord_pitches('Cmaj'),
         'Gmin': generator.resolve_chord_pitches('Gmin'),
@@ -801,7 +801,9 @@ def test_show_answers_enabled_adds_above_measure_annotations_matching_chords() -
         models.MeasureSlot(duration_units=2, is_rest=False),
     ]
     rng_for_expected = random.Random(19)
-    expected_labels = [rng_for_expected.choice(('Cmaj', 'Gmin')) for _ in range(3)]
+    expected_labels = [
+        config.CHORD_DEFINITIONS[rng_for_expected.choice(('Cmaj', 'Gmin'))] for _ in range(3)
+    ]
 
     generator.populate_measure(
         measure=measure,
@@ -817,8 +819,57 @@ def test_show_answers_enabled_adds_above_measure_annotations_matching_chords() -
     expressions = list(measure.getElementsByClass(music21.expressions.TextExpression))
     assert len(expressions) == 1
     assert expressions[0].placement == 'above'
+    assert isinstance(expressions[0].style, music21.style.TextStyle)
+    assert expressions[0].style.fontSize == config.ANSWER_FONT_SIZE
     assert float(expressions[0].offset) == pytest.approx(0.0)
     assert expressions[0].content == ', '.join(expected_labels)
+
+
+def test_show_answers_uses_custom_chord_symbol_mapping_with_key_fallback() -> None:
+    """Map custom chord names via chord_symbols and fall back to the raw key when missing."""
+    custom_pitches = {
+        'CustomMajor': generator.resolve_chord_pitches('Cmaj'),
+        'Unmapped': generator.resolve_chord_pitches('Gmaj'),
+    }
+    measure = music21.stream.Measure(number=1)
+    slots = [
+        models.MeasureSlot(duration_units=4, is_rest=False),
+        models.MeasureSlot(duration_units=4, is_rest=False),
+    ]
+    rng_for_expected = random.Random(3)
+    symbol_map = {'CustomMajor': 'C^7'}
+    expected_labels = [
+        symbol_map.get(name, name)
+        for name in (rng_for_expected.choice(('CustomMajor', 'Unmapped')) for _ in range(2))
+    ]
+
+    generator.populate_measure(
+        measure=measure,
+        slots=slots,
+        chord_pitches=custom_pitches,
+        chord_names=('CustomMajor', 'Unmapped'),
+        chord_style='blocked',
+        blocked_probability=1.0,
+        rng=random.Random(3),
+        show_answers=True,
+        chord_symbols=symbol_map,
+    )
+
+    expressions = list(measure.getElementsByClass(music21.expressions.TextExpression))
+    assert len(expressions) == 1
+    assert expressions[0].content == ', '.join(expected_labels)
+    assert isinstance(expressions[0].style, music21.style.TextStyle)
+    assert expressions[0].style.fontSize == config.ANSWER_FONT_SIZE
+
+
+def test_generate_score_sets_metadata_and_barline_width() -> None:
+    """Apply configured document title, empty composer, and light barline width."""
+    score = generator.generate_score(_make_config(seed=1, measures=2))
+    assert score.metadata is not None
+    assert score.metadata.title == config.DEFAULT_SCORE_TITLE
+    assert score.metadata.composer == config.DEFAULT_SCORE_COMPOSER
+    assert isinstance(score.style, music21.style.StreamStyle)
+    assert score.style.lineWidths == [('light barline', config.LIGHT_BARLINE_WIDTH_TENTHS)]
 
 
 @pytest.mark.parametrize(
@@ -868,6 +919,8 @@ def test_show_answers_does_not_alter_musical_content_for_same_seed(
             expressions = list(measure.getElementsByClass(music21.expressions.TextExpression))
             assert len(expressions) == 1
             assert expressions[0].placement == 'above'
+            assert isinstance(expressions[0].style, music21.style.TextStyle)
+            assert expressions[0].style.fontSize == config.ANSWER_FONT_SIZE
             assert float(expressions[0].offset) == pytest.approx(0.0)
             assert expressions[0].content
 

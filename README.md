@@ -119,7 +119,15 @@ When active note durations cannot reach zero exactly (for example, `half=1.0` in
 - **Clef (`--clef`)**: `treble` (default root octave `4`), `bass` (default root octave `3`), or `both` (a braced piano grand staff). In `both` mode, treble and bass chords and rhythms are generated independently.
 - **Inversions (`--inversions`)**: Off by default. When enabled, each chord group uniformly samples a close-position inversion from `0` (root position) up to `len(pitches) - 1`. Broken chords emit tones in the inverted ascending pitch order.
 - **Octave shift (`--octave-shift`, `--octave-shift-mode`)**: Keeps written notes in the staff's natural register and applies whole-octave shifts using non-transposing `8va` (above) and `8vb` (below) ottava markings so chords stay readable and preserve root position when `--inversions` is off. In `fixed` mode (default), `--octave-shift` accepts `-1`, `0`, or `1`. In `random` mode, omit `--octave-shift` (must be `0`); shifts are sampled uniformly from `-1`, `0`, and `1` per chord group. Contiguous non-rest events sharing the same non-zero shift are merged into a single ottava line.
-- **Correct answers (`--show-answers`)**: Off by default. When enabled, prints one text annotation above each measure containing chords (`TextExpression` at offset `0.0`) with plain chord names joined by `, `. Generating with the same `--seed` once without `--show-answers` and once with it produces identical musical content.
+- **Correct answers (`--show-answers`)**: Off by default. When enabled, prints one compact text annotation above each measure containing chords (`TextExpression` at offset `0.0`, font size `ANSWER_FONT_SIZE`) using short chord-symbol values from `CHORD_DEFINITIONS` (`C`, `Cm`, `F`) joined by `, `. Generating with the same `--seed` once without `--show-answers` and once with it produces identical musical content.
+
+### Code-level presentation settings
+
+Document appearance can be adjusted directly via constants in `src/config.py`:
+
+- `DEFAULT_SCORE_TITLE` (default `'Piano Chord Exercise'`) and `DEFAULT_SCORE_COMPOSER` (default `''`, suppressing the default `Music21` label).
+- `ANSWER_FONT_SIZE` (default `7.5`).
+- `LIGHT_BARLINE_WIDTH_TENTHS` (default `2.5`, emitted via `<appearance><line-width type="light barline">`).
 
 ### Blocked and broken chords
 

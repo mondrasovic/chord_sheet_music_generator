@@ -10,7 +10,7 @@ from unittest import mock
 import music21
 import pytest
 
-from src import renderer
+from src import config, renderer
 
 
 def _sample_score() -> music21.stream.Score:
@@ -220,19 +220,47 @@ def test_export_musicxml_supports_grand_staff_and_rests(tmp_path: pathlib.Path) 
 def test_export_musicxml_exports_answer_text_expressions_above_measure(
     tmp_path: pathlib.Path,
 ) -> None:
-    """Export above-measure TextExpression annotations as MusicXML direction words."""
+    """Export above-measure TextExpression annotations with configured font size."""
     score = _sample_score()
     measure = score.parts[0].getElementsByClass(music21.stream.Measure)[0]
-    expression = music21.expressions.TextExpression('Cmaj, Gmin')
+    expression = music21.expressions.TextExpression('C, Gm')
     expression.placement = 'above'
+    assert isinstance(expression.style, music21.style.TextStyle)
+    expression.style.fontSize = config.ANSWER_FONT_SIZE
     measure.insert(0.0, expression)
 
     output_path = tmp_path / 'answers.musicxml'
     exported = renderer.export_musicxml(score, output_path)
     root = ET.parse(exported).getroot()
-    above_directions = root.findall(".//direction[@placement='above']")
-    words = [elem.findtext('.//words') for elem in above_directions]
-    assert 'Cmaj, Gmin' in words
+    words_elements = root.findall(".//direction[@placement='above']//words")
+    matching = [elem for elem in words_elements if elem.text == 'C, Gm']
+    assert len(matching) == 1
+    assert matching[0].attrib.get('font-size') == str(config.ANSWER_FONT_SIZE)
+
+
+def test_export_musicxml_exports_metadata_and_barline_width(tmp_path: pathlib.Path) -> None:
+    """Export custom title, blank composer, and light barline width in MusicXML."""
+    score = _sample_score()
+    score.metadata = music21.metadata.Metadata(
+        title=config.DEFAULT_SCORE_TITLE,
+        composer=config.DEFAULT_SCORE_COMPOSER,
+    )
+    assert isinstance(score.style, music21.style.StreamStyle)
+    score.style.lineWidths = [('light barline', config.LIGHT_BARLINE_WIDTH_TENTHS)]
+
+    output_path = tmp_path / 'styled.musicxml'
+    exported = renderer.export_musicxml(score, output_path)
+    root = ET.parse(exported).getroot()
+
+    assert root.findtext('./work/work-title') == config.DEFAULT_SCORE_TITLE
+    assert root.findtext('./movement-title') == config.DEFAULT_SCORE_TITLE
+    creator = root.find("./identification/creator[@type='composer']")
+    assert creator is not None
+    assert not (creator.text or '').strip()
+
+    light_barline = root.find("./defaults/appearance/line-width[@type='light barline']")
+    assert light_barline is not None
+    assert float(light_barline.text or '0') == pytest.approx(config.LIGHT_BARLINE_WIDTH_TENTHS)
 
 
 def test_export_musicxml_exports_non_transposing_ottava_preserving_written_octave(
