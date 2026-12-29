@@ -1,0 +1,22 @@
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+*.egg-info/
+.mypy_cache/
+.pytest_cache/
+
+# Virtual environments
+.venv/
+venv/
+
+# Generated exercises
+output/
+*.pdf
+*.musicxml
+
+# Editors / OS
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
