@@ -34,9 +34,13 @@ DEFAULT_BLOCKED_PROBABILITY: float = 0.5
 SUPPORTED_CLEFS: tuple[str, ...] = ('treble', 'bass', 'both')
 DEFAULT_CLEF: str = 'treble'
 DEFAULT_INVERSIONS: bool = False
-MIN_OCTAVE_SHIFT: int = -2
-MAX_OCTAVE_SHIFT: int = 2
+MIN_OCTAVE_SHIFT: int = -1
+MAX_OCTAVE_SHIFT: int = 1
 DEFAULT_OCTAVE_SHIFT: int = 0
+OCTAVE_SHIFT_CHOICES: tuple[int, ...] = (-1, 0, 1)
+SUPPORTED_OCTAVE_SHIFT_MODES: tuple[str, ...] = ('fixed', 'random')
+DEFAULT_OCTAVE_SHIFT_MODE: str = 'fixed'
+DEFAULT_SHOW_ANSWERS: bool = False
 DEFAULT_MEASURES: int = 8
 DEFAULT_TIME_SIGNATURE: str = '4/4'
 DEFAULT_OUTPUT_PATH: pathlib.Path = pathlib.Path('output/exercise.pdf')
@@ -341,12 +345,12 @@ def validate_inversions(inversions: bool) -> bool:
 
 
 def validate_octave_shift(octave_shift: int) -> int:
-    """Validate that the octave shift is an integer within ``[-2, 2]``.
+    """Validate that the octave shift is an integer within ``[-1, 1]``.
 
     Parameters
     ----------
     octave_shift
-        Fixed whole-octave pitch transposition.
+        Fixed whole-octave shift represented via ``8va``/``8vb`` markings.
 
     Returns
     -------
@@ -360,6 +364,44 @@ def validate_octave_shift(octave_shift: int) -> int:
             f"got {octave_shift}."
         )
     return octave_shift
+
+
+def validate_octave_shift_mode(octave_shift_mode: str) -> str:
+    """Validate the requested octave-shift mode.
+
+    Parameters
+    ----------
+    octave_shift_mode
+        Mode identifier (``'fixed'`` or ``'random'``).
+
+    Returns
+    -------
+    The validated octave-shift mode.
+    """
+    if octave_shift_mode not in SUPPORTED_OCTAVE_SHIFT_MODES:
+        supported = ', '.join(SUPPORTED_OCTAVE_SHIFT_MODES)
+        raise ConfigurationError(
+            f"Unsupported octave shift mode {octave_shift_mode!r}. "
+            f"Supported modes are: {supported}."
+        )
+    return octave_shift_mode
+
+
+def validate_show_answers(show_answers: bool) -> bool:
+    """Validate that the show-answers flag is a boolean.
+
+    Parameters
+    ----------
+    show_answers
+        Whether to print chord-name annotations above each measure.
+
+    Returns
+    -------
+    The validated boolean flag.
+    """
+    if not isinstance(show_answers, bool):
+        raise ConfigurationError(f"Show answers flag must be a boolean, got {show_answers!r}.")
+    return show_answers
 
 
 def decompose_rest_durations(remaining_units: int) -> list[int]:
@@ -475,6 +517,13 @@ def validate_config(generation_config: models.GenerationConfig) -> models.Genera
     clef = validate_clef(generation_config.clef)
     inversions = validate_inversions(generation_config.inversions)
     octave_shift = validate_octave_shift(generation_config.octave_shift)
+    octave_shift_mode = validate_octave_shift_mode(generation_config.octave_shift_mode)
+    show_answers = validate_show_answers(generation_config.show_answers)
+    if octave_shift_mode == 'random' and octave_shift != 0:
+        raise ConfigurationError(
+            "Do not specify a non-zero --octave-shift when --octave-shift-mode is 'random'; "
+            "random mode samples uniformly from -1, 0, and 1."
+        )
     validate_fillable_measure(time_signature, note_probabilities)
 
     return models.GenerationConfig(
@@ -488,4 +537,6 @@ def validate_config(generation_config: models.GenerationConfig) -> models.Genera
         clef=clef,
         inversions=inversions,
         octave_shift=octave_shift,
+        octave_shift_mode=octave_shift_mode,
+        show_answers=show_answers,
     )

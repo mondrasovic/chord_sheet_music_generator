@@ -215,3 +215,64 @@ def test_export_musicxml_supports_grand_staff_and_rests(tmp_path: pathlib.Path) 
     assert any(group.findtext('group-symbol') == 'brace' for group in part_groups)
     assert root.find('.//rest') is not None
     assert len(root.findall('./part')) == 2
+
+
+def test_export_musicxml_exports_answer_text_expressions_above_measure(
+    tmp_path: pathlib.Path,
+) -> None:
+    """Export above-measure TextExpression annotations as MusicXML direction words."""
+    score = _sample_score()
+    measure = score.parts[0].getElementsByClass(music21.stream.Measure)[0]
+    expression = music21.expressions.TextExpression('Cmaj, Gmin')
+    expression.placement = 'above'
+    measure.insert(0.0, expression)
+
+    output_path = tmp_path / 'answers.musicxml'
+    exported = renderer.export_musicxml(score, output_path)
+    root = ET.parse(exported).getroot()
+    above_directions = root.findall(".//direction[@placement='above']")
+    words = [elem.findtext('.//words') for elem in above_directions]
+    assert 'Cmaj, Gmin' in words
+
+
+def test_export_musicxml_exports_non_transposing_ottava_preserving_written_octave(
+    tmp_path: pathlib.Path,
+) -> None:
+    """Export 8va and 8vb non-transposing spanners while keeping written pitches at C4."""
+    score = music21.stream.Score()
+    part = music21.stream.Part()
+    measure = music21.stream.Measure(number=1)
+    measure.append(music21.clef.TrebleClef())
+    measure.append(music21.meter.TimeSignature('4/4'))
+    high_chord = music21.chord.Chord(['C4', 'E4', 'G4'], quarterLength=2.0)
+    low_chord = music21.chord.Chord(['C4', 'E4', 'G4'], quarterLength=2.0)
+    measure.append(high_chord)
+    measure.append(low_chord)
+    part.append(measure)
+    part.insert(
+        0,
+        music21.spanner.Ottava(high_chord, type='8va', transposing=False, placement='above'),
+    )
+    part.insert(
+        0,
+        music21.spanner.Ottava(low_chord, type='8vb', transposing=False, placement='below'),
+    )
+    score.append(part)
+
+    output_path = tmp_path / 'ottava.musicxml'
+    exported = renderer.export_musicxml(score, output_path)
+    root = ET.parse(exported).getroot()
+
+    octaves = [elem.text for elem in root.findall('.//note/pitch/octave')]
+    assert octaves == ['4', '4', '4', '4', '4', '4']
+
+    above_shifts = [
+        (elem.attrib.get('type'), elem.attrib.get('size'))
+        for elem in root.findall(".//direction[@placement='above']//octave-shift")
+    ]
+    below_shifts = [
+        (elem.attrib.get('type'), elem.attrib.get('size'))
+        for elem in root.findall(".//direction[@placement='below']//octave-shift")
+    ]
+    assert ('down', '8') in above_shifts
+    assert ('up', '8') in below_shifts

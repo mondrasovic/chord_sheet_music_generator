@@ -5,6 +5,7 @@ from __future__ import annotations
 import copy
 import random
 from collections.abc import Mapping, Sequence
+from typing import Literal
 
 import music21
 
@@ -19,6 +20,12 @@ CLEF_ROOT_OCTAVES: dict[str, int] = {
     'treble': DEFAULT_TREBLE_ROOT_OCTAVE,
     'bass': DEFAULT_BASS_ROOT_OCTAVE,
 }
+OTTAVA_BY_SHIFT: dict[int, tuple[str, Literal['above', 'below']]] = {
+    1: ('8va', 'above'),
+    -1: ('8vb', 'below'),
+}
+
+OttavaRun = tuple[int, list[music21.note.NotRest]]
 
 
 def resolve_chord_pitches(
@@ -26,7 +33,6 @@ def resolve_chord_pitches(
     chord_definitions: Mapping[str, str] | None = None,
     *,
     root_octave: int = DEFAULT_TREBLE_ROOT_OCTAVE,
-    octave_shift: int = 0,
 ) -> tuple[music21.pitch.Pitch, ...]:
     """Derive ascending chord-tone pitches for a configured chord name.
 
@@ -38,9 +44,7 @@ def resolve_chord_pitches(
         Optional override mapping chord names to ``music21`` chord symbols.
         Defaults to :data:`src.config.CHORD_DEFINITIONS`.
     root_octave
-        Target octave for the lowest chord tone before applying ``octave_shift``.
-    octave_shift
-        Additional fixed whole-octave pitch transposition.
+        Target octave for the lowest written chord tone on the staff.
 
     Returns
     -------
@@ -67,7 +71,7 @@ def resolve_chord_pitches(
             f"Chord definition for {chord_name!r} ({symbol_text!r}) produced no pitches."
         )
 
-    total_octave_shift = (root_octave - (pitches[0].octave or root_octave)) + octave_shift
+    total_octave_shift = root_octave - (pitches[0].octave or root_octave)
     normalized: list[music21.pitch.Pitch] = []
     for pitch in pitches:
         shifted = copy.deepcopy(pitch)
@@ -224,6 +228,36 @@ def _create_broken_chord_notes(
     ]
 
 
+def _attach_ottava_spanners(
+    part: music21.stream.Part,
+    shifted_runs: Sequence[OttavaRun],
+) -> None:
+    """Attach non-transposing ``8va``/``8vb`` ottava spanners for shifted runs."""
+    for shift, elements in shifted_runs:
+        if shift == 0 or not elements:
+            continue
+        ottava_type, placement = OTTAVA_BY_SHIFT[shift]
+        ottava = music21.spanner.Ottava(
+            *elements,
+            type=ottava_type,
+            transposing=False,
+            placement=placement,
+        )
+        part.insert(0, ottava)
+
+
+def _annotate_measure_answers(
+    measure: music21.stream.Measure,
+    chord_labels: Sequence[str],
+) -> None:
+    """Insert a plain chord-name text annotation above the start of a measure."""
+    if not chord_labels:
+        return
+    expression = music21.expressions.TextExpression(', '.join(chord_labels))
+    expression.placement = 'above'
+    measure.insert(0.0, expression)
+
+
 def populate_measure(
     measure: music21.stream.Measure,
     slots: Sequence[models.MeasureSlot],
@@ -234,8 +268,11 @@ def populate_measure(
     rng: random.Random,
     *,
     inversions: bool = False,
-) -> None:
-    """Fill a measure with blocked/broken chord events and filler rests.
+    octave_shift: int = 0,
+    octave_shift_mode: str = config.DEFAULT_OCTAVE_SHIFT_MODE,
+    show_answers: bool = False,
+) -> list[OttavaRun]:
+    """Fill a measure with blocked/broken chord events, filler rests, and optional labels.
 
     Each rest slot emits a :class:`music21.note.Rest`. Each blocked chord
     consumes one note slot. Each broken chord consumes one note slot per chord
@@ -262,13 +299,30 @@ def populate_measure(
         Local random number generator instance.
     inversions
         When ``True``, randomly select a close-position inversion per chord group.
+    octave_shift
+        Fixed octave shift (``-1``, ``0``, or ``1``) used when
+        ``octave_shift_mode`` is ``'fixed'``.
+    octave_shift_mode
+        Octave-shift regime: ``'fixed'`` or ``'random'``.
+    show_answers
+        When ``True``, insert a single ``TextExpression`` above the measure
+        listing plain chord names in playback order without touching ``rng``.
+
+    Returns
+    -------
+    Contiguous runs of ``(shift, elements)`` emitted in this measure for
+    attaching ``8va``/``8vb`` spanners.
     """
+    shifted_runs: list[OttavaRun] = []
+    chord_labels: list[str] = []
+    active_run_open = False
     index = 0
     total_slots = len(slots)
     while index < total_slots:
         current_slot = slots[index]
         if current_slot.is_rest:
             measure.append(music21.note.Rest(quarterLength=current_slot.duration_units / 2))
+            active_run_open = False
             index += 1
             continue
 
@@ -288,15 +342,37 @@ def populate_measure(
             pitches = base_pitches
 
         group_style = _select_group_style(chord_style, blocked_probability, rng)
+        group_shift = (
+            rng.choice(config.OCTAVE_SHIFT_CHOICES)
+            if octave_shift_mode == 'random'
+            else octave_shift
+        )
 
+        emitted_events: list[music21.note.NotRest]
         if group_style == 'broken' and available_note_slots >= len(pitches):
             group_durations = [slot.duration_units for slot in slots[index : index + len(pitches)]]
-            for note_event in _create_broken_chord_notes(pitches, group_durations):
+            broken_notes = _create_broken_chord_notes(pitches, group_durations)
+            for note_event in broken_notes:
                 measure.append(note_event)
+            emitted_events = list(broken_notes)
             index += len(pitches)
         else:
-            measure.append(_create_blocked_chord(pitches, current_slot.duration_units))
+            blocked_chord = _create_blocked_chord(pitches, current_slot.duration_units)
+            measure.append(blocked_chord)
+            emitted_events = [blocked_chord]
             index += 1
+
+        chord_labels.append(chord_name)
+        if active_run_open and shifted_runs[-1][0] == group_shift:
+            shifted_runs[-1][1].extend(emitted_events)
+        else:
+            shifted_runs.append((group_shift, emitted_events))
+            active_run_open = True
+
+    if show_answers:
+        _annotate_measure_answers(measure, chord_labels)
+
+    return shifted_runs
 
 
 def _build_staff_part(
@@ -312,13 +388,14 @@ def _build_staff_part(
             chord_name,
             chord_definitions=chord_definitions,
             root_octave=root_octave,
-            octave_shift=generation_config.octave_shift,
         )
         for chord_name in dict.fromkeys(generation_config.chords)
     }
 
     part = music21.stream.Part(id=clef_name)
     time_signature = generation_config.time_signature
+    part_runs: list[OttavaRun] = []
+    previous_measure_ended_with_rest = True
 
     for measure_number in range(1, generation_config.measures + 1):
         measure = music21.stream.Measure(number=measure_number)
@@ -334,7 +411,7 @@ def _build_staff_part(
             note_probabilities=generation_config.note_probabilities,
             rng=rng,
         )
-        populate_measure(
+        measure_runs = populate_measure(
             measure=measure,
             slots=slots,
             chord_pitches=chord_pitches,
@@ -343,9 +420,27 @@ def _build_staff_part(
             blocked_probability=generation_config.blocked_probability,
             rng=rng,
             inversions=generation_config.inversions,
+            octave_shift=generation_config.octave_shift,
+            octave_shift_mode=generation_config.octave_shift_mode,
+            show_answers=generation_config.show_answers,
         )
+        starts_with_rest = bool(slots and slots[0].is_rest)
+        if (
+            measure_runs
+            and part_runs
+            and not previous_measure_ended_with_rest
+            and not starts_with_rest
+            and part_runs[-1][0] == measure_runs[0][0]
+        ):
+            part_runs[-1][1].extend(measure_runs[0][1])
+            part_runs.extend(measure_runs[1:])
+        else:
+            part_runs.extend(measure_runs)
+
+        previous_measure_ended_with_rest = bool(slots and slots[-1].is_rest)
         part.append(measure)
 
+    _attach_ottava_spanners(part, part_runs)
     return part
 
 
@@ -357,7 +452,8 @@ def generate_score(
 
     Depending on ``generation_config.clef``, the score contains a single
     treble-clef part, a single bass-clef part, or both joined as a grand staff.
-    No chord labels or symbols that would reveal chord identity are added.
+    Chord-name annotations are omitted unless ``generation_config.show_answers``
+    is ``True``.
 
     Parameters
     ----------

@@ -84,8 +84,13 @@ class GenerationConfig:
     inversions
         Whether to choose a random close-position inversion per chord group.
     octave_shift
-        Fixed whole-octave pitch transposition applied to generated chords
-        (between ``-2`` and ``2`` inclusive).
+        Fixed whole-octave shift applied via ``8va``/``8vb`` ottava markings
+        (between ``-1`` and ``1`` inclusive) when ``octave_shift_mode`` is ``'fixed'``.
+    octave_shift_mode
+        Octave-shift regime: ``'fixed'`` or ``'random'``. In ``'random'`` mode,
+        shifts are sampled uniformly per chord group from ``(-1, 0, 1)``.
+    show_answers
+        Whether to print chord-name text annotations above each measure.
     """
 
     seed: int
@@ -98,6 +103,8 @@ class GenerationConfig:
     clef: str = 'treble'
     inversions: bool = False
     octave_shift: int = 0
+    octave_shift_mode: str = 'fixed'
+    show_answers: bool = False
 
     def __post_init__(self) -> None:
         """Freeze the probability mapping to prevent post-construction mutation."""

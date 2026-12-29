@@ -22,6 +22,8 @@ def _make_config(
     clef: str = 'treble',
     inversions: bool = False,
     octave_shift: int = 0,
+    octave_shift_mode: str = 'fixed',
+    show_answers: bool = False,
 ) -> models.GenerationConfig:
     """Build a GenerationConfig with convenient test defaults."""
     return models.GenerationConfig(
@@ -41,6 +43,8 @@ def _make_config(
         clef=clef,
         inversions=inversions,
         octave_shift=octave_shift,
+        octave_shift_mode=octave_shift_mode,
+        show_answers=show_answers,
     )
 
 
@@ -529,51 +533,183 @@ def test_inversions_flag_controls_random_chord_inversions() -> None:
             assert group in expected_voicings
 
 
+def _ottava_signature(
+    score: music21.stream.Score,
+) -> list[list[tuple[str, str, bool, int]]]:
+    """Extract comparable ottava spanner metadata for every part in a score."""
+    result: list[list[tuple[str, str, bool, int]]] = []
+    for part in score.parts:
+        spanners = [
+            (
+                ottava.type,
+                str(ottava.placement),
+                bool(ottava.transposing),
+                len(ottava.getSpannedElements()),
+            )
+            for ottava in part.getElementsByClass(music21.spanner.Ottava)
+        ]
+        result.append(spanners)
+    return result
+
+
 @pytest.mark.parametrize(
-    ('root_octave', 'octave_shift', 'expected'),
+    ('root_octave', 'expected'),
     [
-        pytest.param(4, 0, ('C4', 'E4', 'G4'), id='treble_zero'),
-        pytest.param(4, 1, ('C5', 'E5', 'G5'), id='treble_plus_one'),
-        pytest.param(4, -2, ('C2', 'E2', 'G2'), id='treble_minus_two'),
-        pytest.param(3, 0, ('C3', 'E3', 'G3'), id='bass_zero'),
-        pytest.param(3, 2, ('C5', 'E5', 'G5'), id='bass_plus_two'),
-        pytest.param(3, -1, ('C2', 'E2', 'G2'), id='bass_minus_one'),
+        pytest.param(4, ('C4', 'E4', 'G4'), id='treble_root_octave'),
+        pytest.param(3, ('C3', 'E3', 'G3'), id='bass_root_octave'),
     ],
 )
-def test_resolve_chord_pitches_applies_root_octave_and_shift(
+def test_resolve_chord_pitches_keeps_written_pitches_at_root_octave(
     root_octave: int,
-    octave_shift: int,
     expected: tuple[str, ...],
 ) -> None:
-    """Shift chord pitches accurately for both treble and bass registers."""
-    pitches = generator.resolve_chord_pitches(
-        'Cmaj',
-        root_octave=root_octave,
-        octave_shift=octave_shift,
-    )
+    """Anchor written chord pitches to the target clef root octave."""
+    pitches = generator.resolve_chord_pitches('Cmaj', root_octave=root_octave)
     assert tuple(pitch.nameWithOctave for pitch in pitches) == expected
 
 
-def test_generate_score_octave_shift_transposes_by_exact_octaves() -> None:
-    """Transpose every pitch by exact octaves while preserving rhythms and structure."""
+@pytest.mark.parametrize(
+    ('octave_shift', 'expected_type', 'expected_placement'),
+    [
+        pytest.param(1, '8va', 'above', id='shift_up_8va'),
+        pytest.param(-1, '8vb', 'below', id='shift_down_8vb'),
+    ],
+)
+def test_generate_score_fixed_octave_shift_uses_non_transposing_ottava(
+    octave_shift: int,
+    expected_type: str,
+    expected_placement: str,
+) -> None:
+    """Keep written pitches intact while attaching a single continuous 8va/8vb spanner."""
     base_score = generator.generate_score(
-        _make_config(seed=321, measures=6, clef='both', inversions=True, octave_shift=0)
+        _make_config(
+            seed=321,
+            measures=6,
+            clef='both',
+            inversions=False,
+            octave_shift=0,
+        )
     )
     shifted_score = generator.generate_score(
-        _make_config(seed=321, measures=6, clef='both', inversions=True, octave_shift=-1)
+        _make_config(
+            seed=321,
+            measures=6,
+            clef='both',
+            inversions=False,
+            octave_shift=octave_shift,
+        )
     )
 
-    for base_part, shifted_part in zip(base_score.parts, shifted_score.parts, strict=True):
-        for base_event, shifted_event in zip(
-            base_part.recurse().notesAndRests,
-            shifted_part.recurse().notesAndRests,
-            strict=True,
-        ):
-            assert type(base_event) is type(shifted_event)
-            assert base_event.quarterLength == shifted_event.quarterLength
-            base_ps = [pitch.ps for pitch in base_event.pitches]
-            shifted_ps = [pitch.ps for pitch in shifted_event.pitches]
-            assert shifted_ps == [value - 12 for value in base_ps]
+    assert _score_signature(shifted_score) == _score_signature(base_score)
+    for part in shifted_score.parts:
+        ottavas = list(part.getElementsByClass(music21.spanner.Ottava))
+        assert len(ottavas) == 1
+        ottava = ottavas[0]
+        assert ottava.type == expected_type
+        assert ottava.placement == expected_placement
+        assert ottava.transposing is False
+        expected_events = list(part.recurse().notes)
+        assert ottava.getSpannedElements() == expected_events
+
+
+def test_octave_shift_zero_fixed_emits_no_ottava_spanners() -> None:
+    """Do not emit ottava spanners when octave_shift is 0 in fixed mode."""
+    score = generator.generate_score(
+        _make_config(seed=10, measures=4, clef='both', octave_shift=0, octave_shift_mode='fixed')
+    )
+    assert list(score.recurse().getElementsByClass(music21.spanner.Ottava)) == []
+
+
+def test_octave_shift_fixed_breaks_ottava_spanners_on_rests() -> None:
+    """Start a fresh ottava spanner after each filler rest slot."""
+    score = generator.generate_score(
+        _make_config(
+            seed=12,
+            measures=3,
+            time_signature=models.TimeSignatureSpec(3, 4),
+            note_probabilities={'half': 1.0},
+            chord_style='blocked',
+            octave_shift=1,
+            octave_shift_mode='fixed',
+        )
+    )
+    ottavas = list(score.parts[0].getElementsByClass(music21.spanner.Ottava))
+    assert len(ottavas) == 3
+    for ottava in ottavas:
+        assert ottava.type == '8va'
+        assert ottava.placement == 'above'
+        assert ottava.transposing is False
+        spanned = ottava.getSpannedElements()
+        assert len(spanned) == 1
+        assert isinstance(spanned[0], music21.chord.Chord)
+
+
+def test_octave_shift_random_mode_samples_all_shifts_deterministically() -> None:
+    """Sample -1, 0, and 1 deterministically per chord group without global RNG leakage."""
+    cfg = _make_config(
+        seed=404,
+        measures=10,
+        note_probabilities={'quarter': 1.0},
+        chords=('Cmaj',),
+        chord_style='blocked',
+        inversions=False,
+        octave_shift=0,
+        octave_shift_mode='random',
+    )
+    first = generator.generate_score(cfg)
+    second = generator.generate_score(cfg)
+    assert _score_signature(first) == _score_signature(second)
+    assert _ottava_signature(first) == _ottava_signature(second)
+
+    ottavas = list(first.parts[0].getElementsByClass(music21.spanner.Ottava))
+    seen_types = {ottava.type for ottava in ottavas}
+    assert seen_types == {'8va', '8vb'}
+    assert all(ottava.transposing is False for ottava in ottavas)
+
+    spanned_ids = {id(elem) for ottava in ottavas for elem in ottava.getSpannedElements()}
+    all_chords = list(first.parts[0].recurse().getElementsByClass(music21.chord.Chord))
+    assert len(spanned_ids) < len(all_chords)
+    assert all(
+        tuple(pitch.nameWithOctave for pitch in chord.pitches) == ('C4', 'E4', 'G4')
+        for chord in all_chords
+    )
+
+    chord_pitches = {'Cmaj': generator.resolve_chord_pitches('Cmaj')}
+    state_before = random.getstate()
+    expected_next = random.random()
+    random.setstate(state_before)
+    measure = music21.stream.Measure(number=1)
+    generator.populate_measure(
+        measure=measure,
+        slots=_note_slots([1, 1, 1, 1, 1, 1]),
+        chord_pitches=chord_pitches,
+        chord_names=('Cmaj',),
+        chord_style='broken',
+        blocked_probability=0.0,
+        rng=random.Random(77),
+        octave_shift_mode='random',
+        show_answers=True,
+    )
+    assert random.random() == expected_next
+
+
+def test_octave_shift_random_mode_keeps_broken_chord_group_together() -> None:
+    """Assign one octave shift per broken-chord group rather than per individual note."""
+    chord_pitches = {'Cmaj': generator.resolve_chord_pitches('Cmaj')}
+    measure = music21.stream.Measure(number=1)
+    runs = generator.populate_measure(
+        measure=measure,
+        slots=_note_slots([1, 1, 1, 1, 1, 1]),
+        chord_pitches=chord_pitches,
+        chord_names=('Cmaj',),
+        chord_style='broken',
+        blocked_probability=0.0,
+        rng=random.Random(42),
+        octave_shift_mode='random',
+    )
+    assert runs
+    for _, elements in runs:
+        assert len(elements) % 3 == 0
 
 
 @pytest.mark.parametrize(
@@ -651,8 +787,116 @@ def test_broken_chord_does_not_swallow_rest_slots() -> None:
     assert [type(event).__name__ for event in events] == ['Chord', 'Chord', 'Rest', 'Chord']
 
 
+def test_show_answers_enabled_adds_above_measure_annotations_matching_chords() -> None:
+    """Insert one plain-text annotation per measure above offset 0.0 excluding rests."""
+    chord_pitches = {
+        'Cmaj': generator.resolve_chord_pitches('Cmaj'),
+        'Gmin': generator.resolve_chord_pitches('Gmin'),
+    }
+    measure = music21.stream.Measure(number=1)
+    slots = [
+        models.MeasureSlot(duration_units=2, is_rest=False),
+        models.MeasureSlot(duration_units=2, is_rest=False),
+        models.MeasureSlot(duration_units=2, is_rest=True),
+        models.MeasureSlot(duration_units=2, is_rest=False),
+    ]
+    rng_for_expected = random.Random(19)
+    expected_labels = [rng_for_expected.choice(('Cmaj', 'Gmin')) for _ in range(3)]
+
+    generator.populate_measure(
+        measure=measure,
+        slots=slots,
+        chord_pitches=chord_pitches,
+        chord_names=('Cmaj', 'Gmin'),
+        chord_style='blocked',
+        blocked_probability=1.0,
+        rng=random.Random(19),
+        show_answers=True,
+    )
+
+    expressions = list(measure.getElementsByClass(music21.expressions.TextExpression))
+    assert len(expressions) == 1
+    assert expressions[0].placement == 'above'
+    assert float(expressions[0].offset) == pytest.approx(0.0)
+    assert expressions[0].content == ', '.join(expected_labels)
+
+
+@pytest.mark.parametrize(
+    ('clef', 'octave_shift', 'octave_shift_mode'),
+    [
+        pytest.param('treble', 0, 'fixed', id='treble_fixed_zero'),
+        pytest.param('bass', -1, 'fixed', id='bass_fixed_8vb'),
+        pytest.param('both', 0, 'random', id='grand_staff_random'),
+    ],
+)
+def test_show_answers_does_not_alter_musical_content_for_same_seed(
+    clef: str,
+    octave_shift: int,
+    octave_shift_mode: str,
+) -> None:
+    """Keep pitches, rhythms, and ottava spanners identical with or without show_answers."""
+    without_answers = generator.generate_score(
+        _make_config(
+            seed=2025,
+            measures=6,
+            clef=clef,
+            inversions=True,
+            octave_shift=octave_shift,
+            octave_shift_mode=octave_shift_mode,
+            show_answers=False,
+        )
+    )
+    with_answers = generator.generate_score(
+        _make_config(
+            seed=2025,
+            measures=6,
+            clef=clef,
+            inversions=True,
+            octave_shift=octave_shift,
+            octave_shift_mode=octave_shift_mode,
+            show_answers=True,
+        )
+    )
+
+    assert _score_signature(with_answers) == _score_signature(without_answers)
+    assert _ottava_signature(with_answers) == _ottava_signature(without_answers)
+    assert (
+        list(without_answers.recurse().getElementsByClass(music21.expressions.TextExpression)) == []
+    )
+    for part in with_answers.parts:
+        for measure in part.getElementsByClass(music21.stream.Measure):
+            expressions = list(measure.getElementsByClass(music21.expressions.TextExpression))
+            assert len(expressions) == 1
+            assert expressions[0].placement == 'above'
+            assert float(expressions[0].offset) == pytest.approx(0.0)
+            assert expressions[0].content
+
+
+def test_show_answers_grand_staff_annotates_each_staff_independently() -> None:
+    """Annotate treble and bass measures with their own independently sampled chords."""
+    score = generator.generate_score(
+        _make_config(
+            seed=555,
+            measures=8,
+            note_probabilities={'quarter': 1.0},
+            chord_style='blocked',
+            clef='both',
+            show_answers=True,
+        )
+    )
+    treble_texts = [
+        measure.getElementsByClass(music21.expressions.TextExpression)[0].content
+        for measure in score.parts[0].getElementsByClass(music21.stream.Measure)
+    ]
+    bass_texts = [
+        measure.getElementsByClass(music21.expressions.TextExpression)[0].content
+        for measure in score.parts[1].getElementsByClass(music21.stream.Measure)
+    ]
+    assert treble_texts != bass_texts
+
+
 def test_grand_staff_with_new_features_is_deterministic() -> None:
-    """Reproduce identical grand-staff scores with inversions, shift, and rests."""
+    """Reproduce identical grand-staff scores with inversions, random shifts, rests, and labels."""
     cfg = _make_config(
         seed=9876,
         measures=6,
@@ -660,8 +904,11 @@ def test_grand_staff_with_new_features_is_deterministic() -> None:
         note_probabilities={'half': 0.5, 'quarter': 0.5},
         clef='both',
         inversions=True,
-        octave_shift=-1,
+        octave_shift=0,
+        octave_shift_mode='random',
+        show_answers=True,
     )
-    assert _score_signature(generator.generate_score(cfg)) == _score_signature(
-        generator.generate_score(cfg)
-    )
+    first = generator.generate_score(cfg)
+    second = generator.generate_score(cfg)
+    assert _score_signature(first) == _score_signature(second)
+    assert _ottava_signature(first) == _ottava_signature(second)

@@ -228,17 +228,17 @@ def test_validate_inversions_rejects_non_booleans(flag: object) -> None:
         config.validate_inversions(flag)  # type: ignore[arg-type]
 
 
-@pytest.mark.parametrize('octave_shift', [-2, -1, 0, 1, 2])
+@pytest.mark.parametrize('octave_shift', [-1, 0, 1])
 def test_validate_octave_shift_accepts_supported_range(octave_shift: int) -> None:
-    """Accept integer octave shifts within [-2, 2]."""
+    """Accept integer octave shifts within [-1, 1]."""
     assert config.validate_octave_shift(octave_shift) == octave_shift
 
 
 @pytest.mark.parametrize(
     'octave_shift',
     [
-        pytest.param(-3, id='below_min'),
-        pytest.param(3, id='above_max'),
+        pytest.param(-2, id='below_min'),
+        pytest.param(2, id='above_max'),
         pytest.param(True, id='boolean_true'),
         pytest.param(False, id='boolean_false'),
         pytest.param(1.0, id='float_value'),
@@ -248,6 +248,39 @@ def test_validate_octave_shift_rejects_invalid_values(octave_shift: object) -> N
     """Reject non-integer, boolean, or out-of-range octave shifts."""
     with pytest.raises(config.ConfigurationError, match='Octave shift'):
         config.validate_octave_shift(octave_shift)  # type: ignore[arg-type]
+
+
+@pytest.mark.parametrize('mode', ['fixed', 'random'])
+def test_validate_octave_shift_mode_accepts_supported_values(mode: str) -> None:
+    """Accept supported octave-shift modes."""
+    assert config.validate_octave_shift_mode(mode) == mode
+
+
+@pytest.mark.parametrize(
+    'mode',
+    [
+        pytest.param('', id='empty_mode'),
+        pytest.param('dynamic', id='unknown_mode'),
+        pytest.param('RANDOM', id='wrong_case'),
+    ],
+)
+def test_validate_octave_shift_mode_rejects_unsupported_values(mode: str) -> None:
+    """Reject unsupported octave-shift mode strings."""
+    with pytest.raises(config.ConfigurationError, match='Unsupported octave shift mode'):
+        config.validate_octave_shift_mode(mode)
+
+
+@pytest.mark.parametrize('flag', [True, False])
+def test_validate_show_answers_accepts_booleans(flag: bool) -> None:
+    """Accept boolean values for the show-answers flag."""
+    assert config.validate_show_answers(flag) is flag
+
+
+@pytest.mark.parametrize('flag', [1, 0, 'true', None])
+def test_validate_show_answers_rejects_non_booleans(flag: object) -> None:
+    """Reject non-boolean values for the show-answers flag."""
+    with pytest.raises(config.ConfigurationError, match='must be a boolean'):
+        config.validate_show_answers(flag)  # type: ignore[arg-type]
 
 
 @pytest.mark.parametrize(
@@ -333,6 +366,42 @@ def test_validate_fillable_measure_accepts_when_at_least_one_note_fits(
     config.validate_fillable_measure(time_signature, probabilities)
 
 
+def test_validate_config_accepts_random_octave_shift_with_default_zero() -> None:
+    """Allow random octave-shift mode when octave_shift is left at default 0."""
+    raw = models.GenerationConfig(
+        seed=7,
+        measures=4,
+        time_signature=models.TimeSignatureSpec(4, 4),
+        note_probabilities={'quarter': 1.0},
+        chords=('Cmaj',),
+        chord_style='blocked',
+        blocked_probability=1.0,
+        octave_shift=0,
+        octave_shift_mode='random',
+    )
+    validated = config.validate_config(raw)
+    assert validated.octave_shift_mode == 'random'
+    assert validated.octave_shift == 0
+
+
+@pytest.mark.parametrize('octave_shift', [-1, 1])
+def test_validate_config_rejects_nonzero_octave_shift_in_random_mode(octave_shift: int) -> None:
+    """Reject explicit non-zero octave_shift when octave_shift_mode is 'random'."""
+    raw = models.GenerationConfig(
+        seed=7,
+        measures=4,
+        time_signature=models.TimeSignatureSpec(4, 4),
+        note_probabilities={'quarter': 1.0},
+        chords=('Cmaj',),
+        chord_style='blocked',
+        blocked_probability=1.0,
+        octave_shift=octave_shift,
+        octave_shift_mode='random',
+    )
+    with pytest.raises(config.ConfigurationError, match="when --octave-shift-mode is 'random'"):
+        config.validate_config(raw)
+
+
 def test_validate_config_returns_frozen_copy() -> None:
     """Return an immutable validated GenerationConfig instance."""
     raw = models.GenerationConfig(
@@ -346,11 +415,15 @@ def test_validate_config_returns_frozen_copy() -> None:
         clef='both',
         inversions=True,
         octave_shift=-1,
+        octave_shift_mode='fixed',
+        show_answers=True,
     )
     validated = config.validate_config(raw)
     assert validated == raw
     assert validated.clef == 'both'
     assert validated.inversions is True
     assert validated.octave_shift == -1
+    assert validated.octave_shift_mode == 'fixed'
+    assert validated.show_answers is True
     with pytest.raises(TypeError):
         validated.note_probabilities['quarter'] = 0.2  # type: ignore[index]

@@ -112,8 +112,26 @@ def build_parser() -> argparse.ArgumentParser:
         type=int,
         default=config.DEFAULT_OCTAVE_SHIFT,
         help=(
-            "Optional fixed whole-octave pitch shift between "
-            f"{config.MIN_OCTAVE_SHIFT} and {config.MAX_OCTAVE_SHIFT} inclusive."
+            "Optional fixed whole-octave shift rendered with 8va/8vb markings "
+            f"between {config.MIN_OCTAVE_SHIFT} and {config.MAX_OCTAVE_SHIFT} inclusive "
+            "(used when --octave-shift-mode is 'fixed')."
+        ),
+    )
+    parser.add_argument(
+        '--octave-shift-mode',
+        choices=config.SUPPORTED_OCTAVE_SHIFT_MODES,
+        default=config.DEFAULT_OCTAVE_SHIFT_MODE,
+        help=(
+            "Octave-shift mode: 'fixed' uses --octave-shift, while 'random' samples "
+            "uniformly from -1, 0, and 1 per chord group (no --octave-shift needed)."
+        ),
+    )
+    parser.add_argument(
+        '--show-answers',
+        action='store_true',
+        default=config.DEFAULT_SHOW_ANSWERS,
+        help=(
+            "Print plain chord-name text annotations above each measure " "(disabled by default)."
         ),
     )
     parser.add_argument(
@@ -171,5 +189,7 @@ def build_generation_config(
         clef=args.clef,
         inversions=args.inversions,
         octave_shift=args.octave_shift,
+        octave_shift_mode=args.octave_shift_mode,
+        show_answers=args.show_answers,
     )
     return config.validate_config(generation_config)
